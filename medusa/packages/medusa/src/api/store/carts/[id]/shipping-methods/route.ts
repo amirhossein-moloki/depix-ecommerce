@@ -23,6 +23,7 @@ import {
   resolveCartParcelProperties,
   resolveOriginPostexCityCode,
   resolvePostexLogger,
+  TABRIZ_CITY_CODES,
   TABRIZ_COURIER_NOTE,
 } from "./postex"
 
@@ -312,11 +313,11 @@ export const POST = async (
         rawData.to_city_code ?? rawData.city_code ?? undefined
       if (
         requestedCityCode !== undefined &&
-        Number(requestedCityCode) !== 128
+        !TABRIZ_CITY_CODES.has(Number(requestedCityCode))
       ) {
         throw new MedusaError(
           MedusaError.Types.INVALID_DATA,
-          "ارسال پیک داخل شهر تبریز فقط برای شهر تبریز (کد 128) مجاز است."
+          "ارسال پیک داخل شهر تبریز فقط برای شهر تبریز (کد 74) مجاز است."
         )
       }
 

@@ -11,7 +11,8 @@ export const DEFAULT_POSTEX_QUOTES_URL =
 export const DEFAULT_POSTEX_BOXES_URL =
   "https://api.postex.ir/api/v1/common/boxes"
 export const POSTEX_BOXES_CACHE_TTL_MS = 60 * 60 * 1000
-export const DEFAULT_TABRIZ_CITY_CODE = 128
+export const DEFAULT_TABRIZ_CITY_CODE = 74
+export const TABRIZ_CITY_CODES = new Set([74, 128])
 export const DEFAULT_ITEM_WEIGHT_GRAMS = 500
 export const MIN_POSTEX_WEIGHT_GRAMS = 250
 export const MIN_POSTEX_VALUE_IRR = 100_000
@@ -137,6 +138,38 @@ export function resolvePostexLogger(
     // Logger may not be registered in minimal unit tests
   }
   return undefined
+}
+
+function safeLogPostex(
+  logger: PostexQuoteLogger | undefined,
+  level: "warn" | "error",
+  message: string
+): void {
+  try {
+    if (level === "warn" && typeof logger?.warn === "function") {
+      logger.warn(message)
+      return
+    }
+    if (level === "error" && typeof logger?.error === "function") {
+      logger.error(message)
+      return
+    }
+    if (typeof logger?.warn === "function") {
+      logger.warn(message)
+      return
+    }
+    if (typeof logger?.error === "function") {
+      logger.error(message)
+      return
+    }
+  } catch {
+    // Fall back to console if custom logger throws
+  }
+  if (level === "error") {
+    console.error(message)
+  } else {
+    console.warn(message)
+  }
 }
 
 /**
@@ -407,17 +440,22 @@ function parseBoxesPayload(payload: any): PostexBox[] | null {
     ? payload
     : Array.isArray(payload?.data)
       ? payload.data
-      : null
+      : Array.isArray(payload?.Data)
+        ? payload.Data
+        : Array.isArray(payload?.boxes)
+          ? payload.boxes
+          : null
   if (!rawList) {
     return null
   }
 
   const valid: PostexBox[] = []
   for (const entry of rawList) {
-    const id = parsePositiveInt(entry?.id)
-    const length = Number(entry?.length)
-    const width = Number(entry?.width)
-    const height = Number(entry?.height)
+    const id = parsePositiveInt(entry?.id ?? entry?.Id)
+    const length = Number(entry?.length ?? entry?.Length)
+    const width = Number(entry?.width ?? entry?.Width)
+    const height = Number(entry?.height ?? entry?.Height)
+    const boxTypeName = entry?.box_type_name ?? entry?.BoxTypeName
     if (
       id !== undefined &&
       Number.isFinite(length) &&
@@ -430,9 +468,7 @@ function parseBoxesPayload(payload: any): PostexBox[] | null {
       valid.push({
         id,
         box_type_name:
-          typeof entry?.box_type_name === "string"
-            ? entry.box_type_name
-            : undefined,
+          typeof boxTypeName === "string" ? boxTypeName : undefined,
         length,
         width,
         height,
@@ -460,14 +496,22 @@ async function getPostexBoxes(
   }
 
   try {
+    const signal =
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(10000)
+        : undefined
     const response = await fetch(boxesUrl, {
       method: "GET",
       headers,
+      ...(signal ? { signal } : {}),
     })
 
     if (!response?.ok) {
       const errorText = await readResponseBody(response)
-      logger?.warn?.(
+      safeLogPostex(
+        logger,
+        "warn",
         `[Postex] GET ${boxesUrl} failed with status ${response?.status}: ${errorText}`
       )
       return FALLBACK_POSTEX_BOXES
@@ -485,7 +529,9 @@ async function getPostexBoxes(
     }
     return boxes
   } catch (err: any) {
-    logger?.warn?.(
+    safeLogPostex(
+      logger,
+      "warn",
       `[Postex] Failed to fetch ${boxesUrl}; using fallback box catalog: ${err?.message ?? err}`
     )
     return FALLBACK_POSTEX_BOXES
@@ -547,11 +593,15 @@ function readCandidatePrice(entry: any): number | null {
   }
   const fields = [
     entry.totalPrice,
+    entry.TotalPrice,
     entry.total_price,
     entry.initPrice,
+    entry.InitPrice,
     entry.init_price,
     entry.price,
+    entry.Price,
     entry.amount,
+    entry.Amount,
   ]
   for (const raw of fields) {
     if (raw !== undefined && raw !== null) {
@@ -574,10 +624,14 @@ function pickFromServiceEntries(
 
   const priced = entries
     .map((entry) => ({
-      courier: String(entry?.courierCode ?? entry?.courier_code ?? "")
+      courier: String(
+        entry?.courierCode ?? entry?.CourierCode ?? entry?.courier_code ?? ""
+      )
         .trim()
         .toUpperCase(),
-      service: String(entry?.serviceType ?? entry?.service_type ?? "")
+      service: String(
+        entry?.serviceType ?? entry?.ServiceType ?? entry?.service_type ?? ""
+      )
         .trim()
         .toUpperCase(),
       price: readCandidatePrice(entry),
@@ -616,17 +670,24 @@ function extractPostexPriceIrr(
     if (!entry || typeof entry !== "object") {
       return
     }
-    if (Array.isArray(entry.service_price)) {
-      nestedServiceEntries.push(...entry.service_price)
-    }
-    if (Array.isArray(entry.service_prices)) {
-      nestedServiceEntries.push(...entry.service_prices)
+    for (const key of [
+      "service_price",
+      "service_prices",
+      "ServicePrice",
+      "ServicePrices",
+    ]) {
+      if (Array.isArray(entry[key])) {
+        nestedServiceEntries.push(...entry[key])
+      }
     }
     flatCandidates.push(
       entry.totalPrice,
+      entry.TotalPrice,
       entry.total_price,
       entry.price,
-      entry.amount
+      entry.Price,
+      entry.amount,
+      entry.Amount
     )
   }
 
@@ -635,36 +696,48 @@ function extractPostexPriceIrr(
       collectFromShippingEntry(entry)
     }
   } else if (payload && typeof payload === "object") {
-    if (Array.isArray(payload.shipping_prices)) {
-      for (const entry of payload.shipping_prices) {
-        collectFromShippingEntry(entry)
+    for (const key of ["shipping_prices", "ShippingPrices"]) {
+      if (Array.isArray(payload[key])) {
+        for (const entry of payload[key]) {
+          collectFromShippingEntry(entry)
+        }
       }
     }
-    if (Array.isArray(payload.service_price)) {
-      nestedServiceEntries.push(...payload.service_price)
-    }
-    if (Array.isArray(payload.service_prices)) {
-      nestedServiceEntries.push(...payload.service_prices)
-    }
-    if (Array.isArray(payload.data)) {
-      for (const entry of payload.data) {
-        collectFromShippingEntry(entry)
+    for (const key of [
+      "service_price",
+      "service_prices",
+      "ServicePrice",
+      "ServicePrices",
+    ]) {
+      if (Array.isArray(payload[key])) {
+        nestedServiceEntries.push(...payload[key])
       }
     }
-    if (Array.isArray(payload.data?.shipping_prices)) {
-      for (const entry of payload.data.shipping_prices) {
-        collectFromShippingEntry(entry)
+    for (const dataKey of ["data", "Data"]) {
+      const branch = payload[dataKey]
+      if (Array.isArray(branch)) {
+        for (const entry of branch) {
+          collectFromShippingEntry(entry)
+        }
+      } else if (branch && typeof branch === "object") {
+        for (const spKey of ["shipping_prices", "ShippingPrices"]) {
+          if (Array.isArray(branch[spKey])) {
+            for (const entry of branch[spKey]) {
+              collectFromShippingEntry(entry)
+            }
+          }
+        }
+        collectFromShippingEntry(branch)
       }
     }
     flatCandidates.push(
       payload.totalPrice,
+      payload.TotalPrice,
       payload.total_price,
       payload.price,
+      payload.Price,
       payload.amount,
-      payload.data?.totalPrice,
-      payload.data?.total_price,
-      payload.data?.price,
-      payload.data?.amount
+      payload.Amount
     )
   }
 
@@ -875,34 +948,59 @@ export async function fetchPostexQuoteDetails({
 
   const callQuotesApi = async (activeServiceType?: string) => {
     const requestBody = buildRequestBody(activeServiceType)
-    const response = await fetch(apiUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-    })
-    return { requestBody, response, activeServiceType }
+    const signal =
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(15000)
+        : undefined
+    try {
+      const response = await fetch(apiUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        ...(signal ? { signal } : {}),
+      })
+      return { requestBody, response, activeServiceType }
+    } catch (err: any) {
+      safeLogPostex(
+        logger,
+        "error",
+        `[Postex] Network/timeout error calling ${apiUrl} (service_type=${activeServiceType ?? "none"}, box_type_id=${resolvedBoxTypeId}): ${err?.message ?? err}`
+      )
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        "خطا در برقراری ارتباط با سرویس محاسبه نرخ پستکس. لطفاً مجدداً تلاش کنید."
+      )
+    }
   }
 
+  const keyHint = !apiKey ? " [POSTEX_API_KEY missing]" : ""
   let attempt = await callQuotesApi(initialServiceType)
 
   if (!attempt.response.ok) {
+    const status = attempt.response.status
     const rawBody = await readResponseBody(attempt.response)
-    const logFn = logger?.warn ?? logger?.error ?? console.warn
-    logFn(
-      `[Postex] Quote request failed (${attempt.response.status}) for ${apiUrl} (service_type=${attempt.activeServiceType ?? "none"}, box_type_id=${resolvedBoxTypeId}): ${rawBody} | request=${JSON.stringify(attempt.requestBody)}`
+    const isAuthFailure = status === 401 || status === 403
+
+    safeLogPostex(
+      logger,
+      isAuthFailure ? "error" : "warn",
+      `[Postex] Quote request failed (${status})${keyHint} for ${apiUrl} (service_type=${attempt.activeServiceType ?? "none"}, box_type_id=${resolvedBoxTypeId}): ${rawBody} | request=${JSON.stringify(attempt.requestBody)}`
     )
 
     if (
-      attempt.response.status >= 400 &&
-      attempt.response.status < 500 &&
+      !isAuthFailure &&
+      status >= 400 &&
+      status < 500 &&
       attempt.activeServiceType
     ) {
       attempt = await callQuotesApi(undefined)
       if (!attempt.response.ok) {
         const retryBody = await readResponseBody(attempt.response)
-        const errFn = logger?.error ?? console.error
-        errFn(
-          `[Postex] Fallback quote request failed (${attempt.response.status}) for ${apiUrl} (box_type_id=${resolvedBoxTypeId}): ${retryBody} | request=${JSON.stringify(attempt.requestBody)}`
+        safeLogPostex(
+          logger,
+          "error",
+          `[Postex] Fallback quote request failed (${attempt.response.status})${keyHint} for ${apiUrl} (box_type_id=${resolvedBoxTypeId}): ${retryBody} | request=${JSON.stringify(attempt.requestBody)}`
         )
         throw new MedusaError(
           MedusaError.Types.INVALID_DATA,
@@ -912,7 +1010,7 @@ export async function fetchPostexQuoteDetails({
     } else {
       throw new MedusaError(
         MedusaError.Types.INVALID_DATA,
-        `خطا در استعلام نرخ ارسال از پستکس (کد وضعیت: ${attempt.response.status}).`
+        `خطا در استعلام نرخ ارسال از پستکس (کد وضعیت: ${status}).`
       )
     }
   }
@@ -925,16 +1023,18 @@ export async function fetchPostexQuoteDetails({
   )
 
   if (priceIrr === null && attempt.activeServiceType) {
-    const warnFn = logger?.warn ?? console.warn
-    warnFn(
+    safeLogPostex(
+      logger,
+      "warn",
       `[Postex] Quote response contained no matching price for service_type=${attempt.activeServiceType}; retrying without service_type. payload=${JSON.stringify(payload)}`
     )
     const fallbackAttempt = await callQuotesApi(undefined)
     if (!fallbackAttempt.response.ok) {
       const retryBody = await readResponseBody(fallbackAttempt.response)
-      const errFn = logger?.error ?? console.error
-      errFn(
-        `[Postex] Fallback quote request failed (${fallbackAttempt.response.status}) for ${apiUrl} (box_type_id=${resolvedBoxTypeId}): ${retryBody} | request=${JSON.stringify(fallbackAttempt.requestBody)}`
+      safeLogPostex(
+        logger,
+        "error",
+        `[Postex] Fallback quote request failed (${fallbackAttempt.response.status})${keyHint} for ${apiUrl} (box_type_id=${resolvedBoxTypeId}): ${retryBody} | request=${JSON.stringify(fallbackAttempt.requestBody)}`
       )
       throw new MedusaError(
         MedusaError.Types.INVALID_DATA,
@@ -946,9 +1046,10 @@ export async function fetchPostexQuoteDetails({
     priceIrr = extractPostexPriceIrr(payload, resolvedCourierCode, undefined)
   }
 
-  if (priceIrr === null) {
-    const errFn = logger?.error ?? console.error
-    errFn(
+  if (priceIrr === null || !Number.isFinite(priceIrr) || priceIrr < 0) {
+    safeLogPostex(
+      logger,
+      "error",
       `[Postex] Invalid quote payload from ${apiUrl}: ${JSON.stringify(payload)}`
     )
     throw new MedusaError(
@@ -958,7 +1059,7 @@ export async function fetchPostexQuoteDetails({
   }
 
   return {
-    priceIrr,
+    priceIrr: Math.round(priceIrr),
     boxTypeId: resolvedBoxTypeId,
     courierCode: resolvedCourierCode,
     serviceType: attempt.activeServiceType,

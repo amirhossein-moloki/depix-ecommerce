@@ -12,6 +12,7 @@ import {
   resolveCartParcelProperties,
   resolveOriginPostexCityCode,
   resolvePostexLogger,
+  TABRIZ_CITY_CODES,
 } from "../carts/[id]/shipping-methods/postex"
 
 const freeShippingRuleLocks = new Map<string, Promise<unknown>>()
@@ -46,15 +47,13 @@ export interface FreeShippingStatus {
   remaining_amount_irr: number | null
 }
 
-const TABRIZ_CITY_CODE = 128
-
 export function isTabrizShippingAddress(address: any): boolean {
   if (!address || typeof address !== "object") {
     return false
   }
   const cityCode = Number(address?.metadata?.city_code ?? address?.city_code)
   if (Number.isFinite(cityCode) && cityCode > 0) {
-    return cityCode === TABRIZ_CITY_CODE
+    return TABRIZ_CITY_CODES.has(cityCode)
   }
   const rawCity = String(address?.city || "")
     .trim()

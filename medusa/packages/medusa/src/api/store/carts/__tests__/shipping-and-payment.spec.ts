@@ -561,7 +561,7 @@ describe("Dynamic Postex/Tabriz Shipping & IRR Payment Consistency", () => {
     )
 
     const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body)
-    expect(sentBody.from_city_code).toBe(128)
+    expect(sentBody.from_city_code).toBe(74)
     expect(sentBody.collection_type).toBe("courier_drop_off")
     expect(sentBody.courier).toEqual({
       courier_code: "IR_POST",
@@ -856,5 +856,145 @@ describe("Dynamic Postex/Tabriz Shipping & IRR Payment Consistency", () => {
     expect(errMsg).toContain("400")
     expect(errMsg).toContain("Invalid parcel box_type_id")
     expect(errMsg).not.toContain("secret-postex-key-123")
+  })
+
+  it("preserves logger `this` binding (Medusa Reporter) on 401 without crashing 500 or retrying", async () => {
+    delete process.env.POSTEX_API_KEY
+    const underlying = { warn: jest.fn(), error: jest.fn() }
+    class ClassBasedReporter {
+      private loggerInstance_ = underlying
+      warn(msg: string) {
+        this.loggerInstance_.warn(msg)
+      }
+      error(msg: string) {
+        this.loggerInstance_.error(msg)
+      }
+    }
+    const reporter = new ClassBasedReporter()
+
+    let quotesCalls = 0
+    global.fetch = jest.fn(async (url: string) => {
+      if (url.endsWith("/common/boxes")) {
+        return { ok: true, json: async () => FALLBACK_POSTEX_BOXES }
+      }
+      quotesCalls += 1
+      return {
+        ok: false,
+        status: 401,
+        text: async () => '{"IsSuccess":false,"Message":"No API key was provided."}',
+      }
+    }) as any
+
+    const cartRecord: any = {
+      id: "cart_reporter_401",
+      subtotal: 1500000,
+      item_subtotal: 1500000,
+      items: [
+        {
+          id: "li_1",
+          quantity: 1,
+          unit_price: 1500000,
+          variant: { weight: 1000, length: 30, width: 20, height: 20 },
+        },
+      ],
+      shipping_methods: [],
+      metadata: {},
+    }
+
+    const scope: any = {
+      resolve: jest.fn((key: string) => {
+        if (key === Modules.CART) return { retrieveCart: jest.fn().mockResolvedValue(cartRecord) }
+        if (key === ContainerRegistrationKeys.LOGGER) return reporter
+        return null
+      }),
+    }
+
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }
+    await expect(
+      addShippingMethods(
+        {
+          params: { id: "cart_reporter_401" },
+          validatedBody: { option_id: "postex_post", data: { to_city_code: 74 } },
+          queryConfig: { fields: [] },
+          scope,
+        } as any,
+        res
+      )
+    ).rejects.toMatchObject({
+      type: MedusaError.Types.INVALID_DATA,
+    })
+
+    // 401/403 should NOT retry without service_type
+    expect(quotesCalls).toBe(1)
+    expect(underlying.error).toHaveBeenCalledTimes(1)
+    expect(String(underlying.error.mock.calls[0][0])).toContain("401")
+    expect(String(underlying.error.mock.calls[0][0])).toContain("[POSTEX_API_KEY missing]")
+  })
+
+  it("parses PascalCase { Data: [...] } /common/boxes and turns fetch network errors into INVALID_DATA without key leak", async () => {
+    process.env.POSTEX_API_KEY = "super-secret-key-xyz"
+    const logger = { warn: jest.fn(), error: jest.fn() }
+    let capturedBoxId: number | undefined
+
+    global.fetch = jest.fn(async (url: string, init?: any) => {
+      if (url.endsWith("/common/boxes")) {
+        return {
+          ok: true,
+          json: async () => ({
+            Data: [
+              { Id: 7, BoxTypeName: "Custom 4", Length: 20, Width: 20, Height: 30 },
+              { Id: 13, BoxTypeName: "Oversize", Length: 0, Width: 0, Height: 0 },
+            ],
+          }),
+        }
+      }
+      capturedBoxId = JSON.parse(init.body).parcels[0].parcel_properties.box_type_id
+      throw new Error("ETIMEDOUT connecting to api.postex.ir")
+    }) as any
+
+    const cartRecord: any = {
+      id: "cart_net_err",
+      subtotal: 2000000,
+      item_subtotal: 2000000,
+      items: [
+        {
+          id: "li_1",
+          quantity: 1,
+          unit_price: 2000000,
+          variant: { weight: 1000, length: 30, width: 20, height: 20 },
+        },
+      ],
+      shipping_methods: [],
+      metadata: {},
+    }
+
+    const scope: any = {
+      resolve: jest.fn((key: string) => {
+        if (key === Modules.CART) return { retrieveCart: jest.fn().mockResolvedValue(cartRecord) }
+        if (key === ContainerRegistrationKeys.LOGGER) return logger
+        return null
+      }),
+    }
+
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }
+    await expect(
+      addShippingMethods(
+        {
+          params: { id: "cart_net_err" },
+          validatedBody: { option_id: "postex_post", data: { to_city_code: 74 } },
+          queryConfig: { fields: [] },
+          scope,
+        } as any,
+        res
+      )
+    ).rejects.toMatchObject({
+      type: MedusaError.Types.INVALID_DATA,
+    })
+
+    expect(capturedBoxId).toBe(7)
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    const errMsg = String(logger.error.mock.calls[0][0])
+    expect(errMsg).toContain("ETIMEDOUT")
+    expect(errMsg).not.toContain("super-secret-key-xyz")
   })
 })
