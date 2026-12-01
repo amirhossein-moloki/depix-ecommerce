@@ -17,9 +17,10 @@ import {
   transferCartCustomerWorkflowId,
   updateCartWorkflowId,
 } from "@medusajs/core-flows"
-import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
+import { ContainerRegistrationKeys, MedusaError, Modules } from "@medusajs/framework/utils"
 import { GET as gatewayCallbackGet, POST as gatewayCallbackPost } from "../../../payment/callback/[gateway]/route"
 import { GET as callbackGet, POST as callbackPost } from "../../../payment/callback/route"
+import { handleZibalCallback } from "../gateway"
 import { POST as cartPaymentSession } from "../../carts/[id]/payment-sessions/route"
 import { GET as inquirePayment } from "../[id]/inquiry/route"
 import {
@@ -1347,6 +1348,243 @@ describe("Zibal Payment Platform Integration & Redirect Flow", () => {
       expect(verJson.mock.calls[0][0].order.metadata.payment_session.status).toBe(
         "paid"
       )
+    })
+
+    it("falls back to direct order creation when completeCartWorkflow throws serialized validate-cart-payments or validate-shipping INVALID_DATA, but blocks real business errors and logs readable message", async () => {
+      const { transport, runtime } = await setupTestPlatform({
+        appUrl: "https://shop.example.com/",
+        environment: "sandbox",
+      })
+
+      const makeWorkflowScope = (workflowError: any) => {
+        const cart: any = {
+          id: `cart_wf_${Math.random().toString(36).slice(2, 8)}`,
+          currency_code: "irr",
+          subtotal: 5663300,
+          item_subtotal: 5663300,
+          shipping_total: 0,
+          discount_total: 0,
+          tax_total: 0,
+          total: 5663300,
+          items: [
+            {
+              id: "cali_1",
+              title: "Tool",
+              quantity: 1,
+              variant_id: "var_1",
+              product_id: "prod_1",
+              unit_price: 5663300,
+            },
+          ],
+          shipping_methods: [
+            {
+              id: "sm_1",
+              name: "ارسال با پست (پستکس)",
+              shipping_option_id: "postex_post",
+              amount: 0,
+              data: { code: "postex_post", to_city_code: 74 },
+            },
+          ],
+          metadata: {},
+        }
+
+        const createdOrders: any[] = []
+        const createPaymentCollectionCalls: any[] = []
+        const markPaidCalls: any[] = []
+
+        const cartService = {
+          retrieveCart: jest.fn().mockResolvedValue(cart),
+          updateCarts: jest.fn().mockImplementation((_id: string, data: any) => {
+            Object.assign(cart, data)
+            return Promise.resolve(cart)
+          }),
+        }
+
+        const orderService = {
+          createOrders: jest.fn().mockImplementation((inputs: any[]) => {
+            const ord = {
+              id: `order_fb_${createdOrders.length + 1}`,
+              display_id: 3000 + createdOrders.length + 1,
+              ...inputs[0],
+              total: 5663300,
+            }
+            createdOrders.push(ord)
+            return Promise.resolve([ord])
+          }),
+          retrieveOrder: jest.fn().mockImplementation((id: string) =>
+            Promise.resolve(createdOrders.find((o) => o.id === id) || { id })
+          ),
+          updateOrders: jest.fn().mockImplementation((id: string, data: any) => {
+            const ord = createdOrders.find((o) => o.id === id)
+            if (ord && data?.metadata) {
+              ord.metadata = data.metadata
+            }
+            return Promise.resolve(ord)
+          }),
+        }
+
+        const we = {
+          run: jest.fn().mockImplementation((wfId: string, opts: any) => {
+            if (wfId === completeCartWorkflowId) {
+              return Promise.reject(workflowError)
+            }
+            if (wfId === createOrderPaymentCollectionWorkflowId) {
+              createPaymentCollectionCalls.push(opts.input)
+              const pc = {
+                id: `paycol_fb_${createPaymentCollectionCalls.length}`,
+                amount: opts.input.amount,
+                status: "not_paid",
+                captured_amount: 0,
+              }
+              const ord = createdOrders.find((o) => o.id === opts.input.order_id)
+              if (ord) ord.payment_collections = [pc]
+              return Promise.resolve({ result: [pc] })
+            }
+            if (wfId === markPaymentCollectionAsPaidId) {
+              markPaidCalls.push(opts.input)
+              return Promise.resolve({ result: { id: "pay_pc_fb" } })
+            }
+            throw new Error(`Unexpected workflow ${wfId}`)
+          }),
+        }
+
+        const query = {
+          graph: jest.fn().mockImplementation(({ entity, filters }: any) => {
+            if (entity === "order") {
+              const ord = createdOrders.find((o) => o.id === filters?.id)
+              return Promise.resolve({ data: ord ? [ord] : [] })
+            }
+            return Promise.resolve({ data: [] })
+          }),
+        }
+
+        const scope = {
+          resolve: jest.fn((key: string) => {
+            if (key === Modules.CART) return cartService
+            if (key === Modules.ORDER) return orderService
+            if (key === Modules.WORKFLOW_ENGINE) return we
+            if (key === ContainerRegistrationKeys.QUERY) return query
+            if (key === ContainerRegistrationKeys.REMOTE_QUERY) {
+              return async () => [cart]
+            }
+            return null
+          }),
+        } as any
+
+        return { cart, scope, orderService, createPaymentCollectionCalls, markPaidCalls }
+      }
+
+      // 1. Serialized validate-cart-payments error ("Payment collection has not been initiated for cart")
+      transport.handlers.set("/v1/request", () => ({
+        trackId: 4949607108,
+        result: 100,
+        message: "success",
+      }))
+      transport.handlers.set("/v1/verify", () => ({
+        amount: 5663300,
+        result: 100,
+        status: 1,
+        refNumber: 778899,
+        message: "success",
+      }))
+
+      const case1 = makeWorkflowScope({
+        __isMedusaError: true,
+        type: MedusaError.Types.INVALID_DATA,
+        message: "Payment collection has not been initiated for cart",
+      })
+      const { res: iRes1, json: iJson1 } = makeRes()
+      await initiatePayment(
+        { validatedBody: { cart_id: case1.cart.id, provider: "zibal" }, scope: case1.scope } as any,
+        iRes1
+      )
+      const p1 = iJson1.mock.calls[0][0]
+      const { res: cbRes1, redirect: cbRed1 } = makeRes()
+      await callbackGet(
+        {
+          query: { trackId: p1.track_id, success: "1", status: "2", orderId: p1.payment_id },
+          body: {},
+          headers: {},
+          scope: case1.scope,
+        } as any,
+        cbRes1
+      )
+      expect(cbRed1).toHaveBeenCalledWith(
+        302,
+        expect.stringContaining("https://shop.example.com/payment/success?")
+      )
+      expect(case1.orderService.createOrders).toHaveBeenCalledTimes(1)
+      expect(case1.createPaymentCollectionCalls).toEqual([
+        { order_id: "order_fb_1", amount: 5663300 },
+      ])
+      expect(case1.markPaidCalls).toHaveLength(1)
+
+      // 2. Serialized validate-shipping profile incompatibility
+      transport.handlers.set("/v1/request", () => ({
+        trackId: 4949607109,
+        result: 100,
+        message: "success",
+      }))
+      const case2 = makeWorkflowScope({
+        type: MedusaError.Types.INVALID_DATA,
+        message:
+          "The cart items require shipping profiles that are not satisfied by the current shipping methods",
+      })
+      const { res: iRes2, json: iJson2 } = makeRes()
+      await initiatePayment(
+        { validatedBody: { cart_id: case2.cart.id, provider: "zibal" }, scope: case2.scope } as any,
+        iRes2
+      )
+      const p2 = iJson2.mock.calls[0][0]
+      const { res: cbRes2, redirect: cbRed2 } = makeRes()
+      await callbackGet(
+        {
+          query: { trackId: p2.track_id, success: "1", status: "2", orderId: p2.payment_id },
+          body: {},
+          headers: {},
+          scope: case2.scope,
+        } as any,
+        cbRes2
+      )
+      expect(cbRed2).toHaveBeenCalledWith(
+        302,
+        expect.stringContaining("https://shop.example.com/payment/success?")
+      )
+      expect(case2.orderService.createOrders).toHaveBeenCalledTimes(1)
+
+      // 3. Non-compatibility business error must NOT fallback & must log readable message (never [object Object])
+      transport.handlers.set("/v1/request", () => ({
+        trackId: 4949607110,
+        result: 100,
+        message: "success",
+      }))
+      const case3 = makeWorkflowScope({
+        type: MedusaError.Types.INVALID_DATA,
+        message: "Promotion EXPIRED50 has reached its usage limit",
+      })
+      const { res: iRes3, json: iJson3 } = makeRes()
+      await initiatePayment(
+        { validatedBody: { cart_id: case3.cart.id, provider: "zibal" }, scope: case3.scope } as any,
+        iRes3
+      )
+      const p3 = iJson3.mock.calls[0][0]
+      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+      try {
+        const result3 = await handleZibalCallback(case3.scope, {
+          query: { trackId: p3.track_id, success: "1", status: "2", orderId: p3.payment_id },
+        })
+        expect(result3.statusCode).toBe(302)
+        expect(result3.status).toBe("failed")
+        expect(result3.redirectUrl).toContain("https://shop.example.com/payment/failed?")
+        expect(result3.errorDetail).toBe("Promotion EXPIRED50 has reached its usage limit")
+        expect(case3.orderService.createOrders).not.toHaveBeenCalled()
+        const savedPayment3 = await runtime.paymentRepo.findById(p3.payment_id)
+        expect(savedPayment3?.metadata?.fulfillment_error).toBe(
+          "Promotion EXPIRED50 has reached its usage limit"
+        )
+      } finally {
+        warnSpy.mockRestore()
+      }
     })
   })
 })

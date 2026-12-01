@@ -124,6 +124,54 @@ async function withPaymentLock<T>(
   return await runWithMutex()
 }
 
+function extractErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return err.message
+  }
+  if (typeof err === "string") {
+    return err
+  }
+  if (err && typeof err === "object") {
+    const anyErr = err as any
+    if (typeof anyErr.message === "string" && anyErr.message.length > 0) {
+      return anyErr.message
+    }
+    if (typeof anyErr.error === "string" && anyErr.error.length > 0) {
+      return anyErr.error
+    }
+    if (anyErr.error && typeof anyErr.error.message === "string" && anyErr.error.message.length > 0) {
+      return anyErr.error.message
+    }
+    try {
+      const serialized = JSON.stringify(err)
+      if (serialized && serialized !== "{}") {
+        return serialized
+      }
+    } catch {
+      // Ignore JSON serialization error
+    }
+  }
+  return String(err)
+}
+
+function isCustomCheckoutWorkflowIncompatibility(err: unknown): boolean {
+  const msg = extractErrorMessage(err).toLowerCase()
+  if (!msg) {
+    return false
+  }
+  return (
+    msg.includes("payment collection") ||
+    msg.includes("payment session") ||
+    msg.includes("payment_collection") ||
+    msg.includes("payment_session") ||
+    msg.includes("shipping profile") ||
+    msg.includes("shipping option") ||
+    msg.includes("shipping method") ||
+    msg.includes("postex_post") ||
+    msg.includes("tabriz_courier")
+  )
+}
+
 function isInsufficientInventoryError(err: unknown): boolean {
   if (!err || typeof err !== "object") {
     return false
@@ -678,6 +726,7 @@ async function createOrderFromCartFallback(
     refId?: string
     amount?: number
     customerId?: string
+    provider?: string
   }
 ): Promise<any> {
   const orderService = scope.resolve<any>(Modules.ORDER)
@@ -846,7 +895,7 @@ async function createOrderFromCartFallback(
     metadata: {
       ...(cart.metadata ?? {}),
       cart_id: cart.id,
-      payment_provider: "zibal",
+      payment_provider: params.provider || "zibal",
       payment_id: params.paymentId,
       track_id: params.trackId,
       ref_id: params.refId,
@@ -1019,17 +1068,19 @@ async function completeCartIdempotently(
       order = wfRes?.result
     } catch (wfErr: any) {
       if (isInsufficientInventoryError(wfErr)) {
+        const msg = extractErrorMessage(wfErr)
         throw new MedusaError(
           MedusaError.Types.CONFLICT,
-          wfErr instanceof Error
-            ? wfErr.message
+          msg && msg !== "[object Object]"
+            ? msg
             : "موجودی کالا برای تکمیل سفارش کافی نیست.",
           MedusaError.Codes.INSUFFICIENT_INVENTORY
         )
       }
       if (
-        wfErr?.type === MedusaError.Types.NOT_ALLOWED ||
-        wfErr?.type === MedusaError.Types.INVALID_DATA
+        (wfErr?.type === MedusaError.Types.NOT_ALLOWED ||
+          wfErr?.type === MedusaError.Types.INVALID_DATA) &&
+        !isCustomCheckoutWorkflowIncompatibility(wfErr)
       ) {
         throw wfErr
       }
@@ -1088,7 +1139,23 @@ async function completeCartIdempotently(
     }
 
     if (orderId) {
-      await deductInventoryForCompletedOrder(scope, orderId, cart)
+      try {
+        await deductInventoryForCompletedOrder(scope, orderId, cart)
+      } catch (deductErr: any) {
+        try {
+          await cancelOrderWorkflow(scope).run({
+            input: { order_id: orderId },
+          })
+        } catch {
+          try {
+            const orderService = scope.resolve<any>(Modules.ORDER)
+            await orderService?.cancelOrders?.([orderId])
+          } catch {
+            // Best-effort compensation
+          }
+        }
+        throw deductErr
+      }
 
       await ensureOrderPaymentCaptured(scope, {
         orderId,
@@ -1159,8 +1226,7 @@ function classifyFailureReason(err: unknown): string {
   if (isInsufficientInventoryError(err)) {
     return "insufficient_inventory"
   }
-  const message =
-    err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
+  const message = extractErrorMessage(err).toLowerCase()
   if (message.includes("amount") || message.includes("مبلغ")) {
     return "amount_mismatch"
   }
@@ -1178,7 +1244,7 @@ function classifyFailureReason(err: unknown): string {
 }
 
 function sanitizeGatewayErrorMessage(err: unknown, secret?: string): string {
-  const raw = err instanceof Error ? err.message : String(err)
+  const raw = extractErrorMessage(err)
   if (secret && secret.trim().length > 0 && raw.includes(secret.trim())) {
     return raw.split(secret.trim()).join("[REDACTED]")
   }
@@ -2213,9 +2279,43 @@ export const verifyGatewayPayment = async (
       }
 
       const we = scope.resolve<any>(Modules.WORKFLOW_ENGINE)
-      const { result: order } = await we.run(completeCartWorkflowId, {
-        input: { id: cart.id },
-      })
+      let order: any
+      let usedFallback = false
+      try {
+        const wfRes = await we.run(completeCartWorkflowId, {
+          input: { id: cart.id },
+        })
+        order = wfRes?.result
+      } catch (wfErr: any) {
+        if (isInsufficientInventoryError(wfErr)) {
+          const msg = extractErrorMessage(wfErr)
+          throw new MedusaError(
+            MedusaError.Types.CONFLICT,
+            msg && msg !== "[object Object]"
+              ? msg
+              : "موجودی کالا برای تکمیل سفارش کافی نیست.",
+            MedusaError.Codes.INSUFFICIENT_INVENTORY
+          )
+        }
+        if (!isCustomCheckoutWorkflowIncompatibility(wfErr)) {
+          throw wfErr
+        }
+        console.warn(
+          "[Zarinpal] completeCartWorkflow failed, falling back to direct order creation:",
+          sanitizeGatewayErrorMessage(wfErr)
+        )
+        await assertCartInventoryAvailable(scope, fullCart)
+        order = await createOrderFromCartFallback(scope, fullCart, {
+          cartId: cart.id,
+          paymentId: latestSession?.payment_id,
+          trackId: latestSession?.track_id ?? effectiveAuthority,
+          refId: verifiedRefId,
+          amount: expectedCartIrr,
+          customerId,
+          provider: sessionProvider || requestedProvider || "zarinpal",
+        })
+        usedFallback = true
+      }
 
       const completedOrderId = order?.id ? String(order.id) : undefined
       if (completedOrderId) {
@@ -2235,6 +2335,13 @@ export const verifyGatewayPayment = async (
             }
           }
           throw deductErr
+        }
+
+        if (usedFallback) {
+          await ensureOrderPaymentCaptured(scope, {
+            orderId: completedOrderId,
+            amountIrr: expectedCartIrr,
+          })
         }
 
         const freeShippingRuleId = resolveCartFreeShippingRuleId(fullCart)
@@ -2282,13 +2389,35 @@ export const verifyGatewayPayment = async (
           // Optional metadata sync
         }
 
-        await updateCartMetadata(scope, fullCart, {
+        const nextSession = {
           ...(latestSession ?? {}),
           ref_id: verifiedRefId,
           order_id: completedOrderId,
           status: "paid",
           verified_at: new Date().toISOString(),
-        }).catch(() => undefined)
+        }
+        if (usedFallback) {
+          try {
+            const cartService = scope.resolve<any>(Modules.CART)
+            if (typeof cartService?.updateCarts === "function") {
+              await cartService.updateCarts(fullCart.id, {
+                completed_at: new Date(),
+                metadata: {
+                  ...(fullCart.metadata ?? {}),
+                  payment_session: nextSession,
+                },
+              })
+            }
+          } catch {
+            await updateCartMetadata(scope, fullCart, nextSession).catch(
+              () => undefined
+            )
+          }
+        } else {
+          await updateCartMetadata(scope, fullCart, nextSession).catch(
+            () => undefined
+          )
+        }
       }
 
       return {
