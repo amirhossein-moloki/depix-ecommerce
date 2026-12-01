@@ -2,10 +2,14 @@ import {
   deleteLineItemsWorkflowId,
   updateLineItemInCartWorkflowId,
 } from "@medusajs/core-flows"
-import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
+import {
+  AuthenticatedMedusaRequest,
+  MedusaRequest,
+  MedusaResponse,
+} from "@medusajs/framework/http"
 import { AdditionalData, HttpTypes } from "@medusajs/framework/types"
 import { Modules } from "@medusajs/framework/utils"
-import { refetchCart } from "../../../helpers"
+import { assertCartOwnership, refetchCart } from "../../../helpers"
 import { defaultStoreCartFields } from "../../../query-config"
 import { recalculateCartShippingAndFreeShipping } from "../../../../shipping-options/free-shipping"
 
@@ -16,6 +20,12 @@ export const POST = async (
   >,
   res: MedusaResponse<HttpTypes.StoreCartResponse>
 ) => {
+  await assertCartOwnership(
+    req.scope,
+    req.params.id,
+    (req as AuthenticatedMedusaRequest).auth_context
+  )
+
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)
   await we.run(updateLineItemInCartWorkflowId, {
     input: {
@@ -44,6 +54,12 @@ export const DELETE = async (
   req: MedusaRequest<{}, HttpTypes.SelectParams>,
   res: MedusaResponse<HttpTypes.StoreLineItemDeleteResponse>
 ) => {
+  await assertCartOwnership(
+    req.scope,
+    req.params.id,
+    (req as AuthenticatedMedusaRequest).auth_context
+  )
+
   const id = req.params.line_id
 
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)

@@ -86,6 +86,23 @@ export default class InventoryLevelService extends ModulesSdkUtils.MedusaInterna
     return null
   }
 
+  async atomicIncrementStockedQuantity(
+    inventoryItemId: string,
+    locationId: string,
+    quantity: number,
+    context: Context = {}
+  ): Promise<{ row: LockedInventoryLevelRow; quantityBefore: number } | null> {
+    if (typeof this.inventoryLevelRepository?.atomicIncrementStockedQuantity === "function") {
+      return await this.inventoryLevelRepository.atomicIncrementStockedQuantity(
+        inventoryItemId,
+        locationId,
+        quantity,
+        context
+      )
+    }
+    return null
+  }
+
   async retrieveStockedQuantity(
     inventoryItemId: string,
     locationIds: string[] | string,

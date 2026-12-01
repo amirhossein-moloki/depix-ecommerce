@@ -58,6 +58,78 @@ export function sanitizeClientCartMetadata(
   return sanitized
 }
 
+export function assertCartObjectOwnership(
+  cart: { customer_id?: string | null } | null | undefined,
+  authContext?: { actor_id?: string | null; actor_type?: string | null } | null
+): void {
+  const ownerId = cart?.customer_id ? String(cart.customer_id) : null
+  if (!ownerId) {
+    return
+  }
+
+  const actorId = authContext?.actor_id ? String(authContext.actor_id) : null
+  const actorType = authContext?.actor_type
+  if (!actorId) {
+    throw new MedusaError(
+      MedusaError.Types.UNAUTHORIZED,
+      "احراز هویت برای دسترسی به این سبد خرید الزامی است."
+    )
+  }
+
+  if ((actorType && actorType !== "customer") || actorId !== ownerId) {
+    throw new MedusaError(
+      MedusaError.Types.FORBIDDEN,
+      "شما مجاز به دسترسی یا تغییر سبد خرید کاربر دیگری نیستید."
+    )
+  }
+}
+
+export async function assertCartOwnership(
+  scope: MedusaContainer,
+  cartId: string,
+  authContext?: { actor_id?: string | null; actor_type?: string | null } | null
+): Promise<any | null> {
+  if (!cartId) {
+    return null
+  }
+
+  let cart: any = null
+  try {
+    const cartService = scope.resolve<any>(Modules.CART)
+    if (typeof cartService?.retrieveCart === "function") {
+      cart = await cartService.retrieveCart(cartId).catch(() => null)
+    }
+  } catch {
+    cart = null
+  }
+
+  if (!cart) {
+    try {
+      const remoteQuery = scope.resolve<any>(
+        ContainerRegistrationKeys.REMOTE_QUERY
+      )
+      if (typeof remoteQuery === "function") {
+        const rows = await remoteQuery(
+          remoteQueryObjectFromString({
+            entryPoint: "cart",
+            variables: { filters: { id: cartId } },
+            fields: ["id", "customer_id"],
+          })
+        ).catch(() => [])
+        cart = Array.isArray(rows) ? rows[0] : rows?.rows?.[0]
+      }
+    } catch {
+      cart = null
+    }
+  }
+
+  if (cart) {
+    assertCartObjectOwnership(cart, authContext)
+  }
+
+  return cart
+}
+
 /**
  * Attaches an authenticated customer to a guest cart if the cart has not already been claimed or completed.
  */

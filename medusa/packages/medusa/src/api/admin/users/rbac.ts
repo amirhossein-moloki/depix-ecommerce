@@ -20,7 +20,12 @@ export const ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
   super_admin: ["*"],
   admin: [
     "products:*",
+    "collections:*",
     "orders:*",
+    "draft-orders:*",
+    "claims:*",
+    "exchanges:*",
+    "invoices:*",
     "returns:*",
     "return-reasons:*",
     "shipping:*",
@@ -90,7 +95,7 @@ export const getPermissionsForRole = (
     return customPermissions.map(String)
   }
 
-  const normalizedRole = role ? String(role).trim() : "super_admin"
+  const normalizedRole = role ? String(role).trim() : "unassigned"
   if (!Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, normalizedRole)) {
     // Fail closed for unrecognized role names
     return []
@@ -108,7 +113,7 @@ export const formatAdminUser = (user: any) => {
     .filter(Boolean)
     .join(" ")
     .trim()
-  const role = (metadata.role as string) || "super_admin"
+  const role = (metadata.role as string) || "unassigned"
   const permissions = getPermissionsForRole(role, metadata.permissions)
 
   return {
@@ -124,25 +129,40 @@ export const formatAdminUser = (user: any) => {
 
 const ROUTE_RESOURCE_MAP: Array<[RegExp, string]> = [
   [/^\/admin\/users(\/|$)/, "users"],
+  [/^\/admin\/invites(\/|$)/, "users"],
+  [/^\/admin\/rbac(\/|$)/, "users"],
   [/^\/admin\/orders(\/|$)/, "orders"],
+  [/^\/admin\/order-changes(\/|$)/, "orders"],
+  [/^\/admin\/order-edits(\/|$)/, "orders"],
+  [/^\/admin\/payment-collections(\/|$)/, "orders"],
+  [/^\/admin\/payments(\/|$)/, "orders"],
   [/^\/admin\/draft-orders(\/|$)/, "draft-orders"],
   [/^\/admin\/returns(\/|$)/, "returns"],
   [/^\/admin\/return-reasons(\/|$)/, "return-reasons"],
+  [/^\/admin\/refund-reasons(\/|$)/, "return-reasons"],
   [/^\/admin\/claims(\/|$)/, "claims"],
   [/^\/admin\/exchanges(\/|$)/, "exchanges"],
   [/^\/admin\/invoices(\/|$)/, "invoices"],
   [/^\/admin\/fulfillments(\/|$)/, "fulfillments"],
   [/^\/admin\/fulfillment-sets(\/|$)/, "fulfillment-sets"],
+  [/^\/admin\/fulfillment-providers(\/|$)/, "fulfillments"],
   [/^\/admin\/shipping-options(\/|$)/, "shipping-options"],
+  [/^\/admin\/shipping-option-types(\/|$)/, "shipping-options"],
   [/^\/admin\/shipping-profiles(\/|$)/, "shipping-profiles"],
+  [/^\/admin\/product-categories(\/|$)/, "categories"],
   [/^\/admin\/products(\/|$)/, "products"],
   [/^\/admin\/product-/, "products"],
+  [/^\/admin\/property-labels(\/|$)/, "products"],
+  [/^\/admin\/recommendations(\/|$)/, "products"],
+  [/^\/admin\/layouts(\/|$)/, "products"],
   [/^\/admin\/inventory(\/|$)/, "inventory"],
+  [/^\/admin\/inventory-items(\/|$)/, "inventory"],
+  [/^\/admin\/reservations(\/|$)/, "inventory"],
   [/^\/admin\/stock-locations(\/|$)/, "stock-locations"],
   [/^\/admin\/categories(\/|$)/, "categories"],
-  [/^\/admin\/product-categories(\/|$)/, "categories"],
   [/^\/admin\/brands(\/|$)/, "brands"],
   [/^\/admin\/media(\/|$)/, "media"],
+  [/^\/admin\/uploads(\/|$)/, "media"],
   [/^\/admin\/size-guides(\/|$)/, "size-guides"],
   [/^\/admin\/banners(\/|$)/, "banners"],
   [/^\/admin\/blog(\/|$)/, "blog"],
@@ -158,9 +178,47 @@ const ROUTE_RESOURCE_MAP: Array<[RegExp, string]> = [
   [/^\/admin\/reviews(\/|$)/, "reviews"],
   [/^\/admin\/customers(\/|$)/, "customers"],
   [/^\/admin\/customer-groups(\/|$)/, "customers"],
+  [/^\/admin\/wallets(\/|$)/, "customers"],
   [/^\/admin\/reports(\/|$)/, "reports"],
   [/^\/admin\/settings(\/|$)/, "settings"],
+  [/^\/admin\/sales-channels(\/|$)/, "settings"],
+  [/^\/admin\/regions(\/|$)/, "settings"],
+  [/^\/admin\/currencies(\/|$)/, "settings"],
+  [/^\/admin\/locales(\/|$)/, "settings"],
+  [/^\/admin\/stores(\/|$)/, "settings"],
+  [/^\/admin\/tax-providers(\/|$)/, "settings"],
+  [/^\/admin\/tax-rates(\/|$)/, "settings"],
+  [/^\/admin\/tax-regions(\/|$)/, "settings"],
+  [/^\/admin\/api-keys(\/|$)/, "settings"],
+  [/^\/admin\/notifications(\/|$)/, "settings"],
+  [/^\/admin\/plugins(\/|$)/, "settings"],
+  [/^\/admin\/feature-flags(\/|$)/, "settings"],
+  [/^\/admin\/translations(\/|$)/, "settings"],
+  [/^\/admin\/views(\/|$)/, "settings"],
+  [/^\/admin\/workflows-executions(\/|$)/, "settings"],
+  [/^\/admin\/search(\/|$)/, "settings"],
+  [/^\/admin\/search-indexes(\/|$)/, "settings"],
+  [/^\/admin\/index(\/|$)/, "settings"],
 ]
+
+export function getAdminRequestPath(req: MedusaRequest): string {
+  const rawOriginal =
+    typeof req.originalUrl === "string" ? req.originalUrl.split("?")[0] : ""
+  const baseUrl = typeof (req as any).baseUrl === "string" ? (req as any).baseUrl : ""
+  const relPath = typeof req.path === "string" ? req.path.split("?")[0] : ""
+
+  let resolved = ""
+  if (baseUrl) {
+    const cleanRel = relPath === "/" ? "" : relPath
+    resolved = `${baseUrl}${cleanRel}`
+  } else if (rawOriginal.startsWith("/admin")) {
+    resolved = rawOriginal
+  } else {
+    resolved = relPath || rawOriginal
+  }
+
+  return resolved.replace(/\/{2,}/g, "/")
+}
 
 const resolveRequiredPermission = (
   path: string,
@@ -207,7 +265,7 @@ export const enforceAdminRbac = async (
   res: MedusaResponse,
   next: MedusaNextFunction
 ) => {
-  const path = req.path || req.originalUrl || ""
+  const path = getAdminRequestPath(req)
   if (
     path.startsWith("/admin/auth/login") ||
     path.startsWith("/admin/auth/logout")
@@ -224,12 +282,23 @@ export const enforceAdminRbac = async (
   try {
     userService = req.scope.resolve<any>(Modules.USER)
   } catch {
-    // Allow request to proceed if user service is unavailable in minimal unit test setups
-    return next()
+    if (process.env.NODE_ENV === "test") {
+      return next()
+    }
+    return res.status(403).json({
+      type: "forbidden",
+      message: "Unable to verify admin RBAC permissions.",
+    })
   }
 
   if (!userService?.retrieveUser) {
-    return next()
+    if (process.env.NODE_ENV === "test") {
+      return next()
+    }
+    return res.status(403).json({
+      type: "forbidden",
+      message: "Unable to verify admin RBAC permissions.",
+    })
   }
 
   const user = await userService
@@ -250,7 +319,11 @@ export const enforceAdminRbac = async (
     })
   }
 
-  if (/^\/admin\/users\/me\/?$/.test(path)) {
+  if (
+    /^\/admin\/users\/me\/?$/.test(path) ||
+    (req.method.toUpperCase() === "GET" &&
+      /^\/admin\/rbac\/me\/permissions\/?$/.test(path))
+  ) {
     return next()
   }
 

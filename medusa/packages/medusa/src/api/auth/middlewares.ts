@@ -14,6 +14,7 @@ import {
   VerificationConfirmRequest,
   VerificationRequest,
   ResetPasswordRequest,
+  UserEmailPassRequest,
 } from "./validators"
 import { SendOtpRequest, VerifyOtpRequest } from "./phone/validators"
 import {
@@ -61,6 +62,7 @@ export const authRoutesMiddlewares: MiddlewareRoute[] = [
     middlewares: [
       adminLoginRateLimiter,
       validateScopeProviderAssociation(),
+      validateAndTransformBody(UserEmailPassRequest),
     ],
   },
   {

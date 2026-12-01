@@ -1,5 +1,8 @@
 import { z } from "@medusajs/framework/zod"
-import { applyAndAndOrOperators } from "../../utils/common-validators"
+import {
+  applyAndAndOrOperators,
+  safeHttpUrl,
+} from "../../utils/common-validators"
 import { createFindParams, createSelectParams } from "../../utils/validators"
 
 export type ReturnParamsType = z.infer<typeof ReturnParams>
@@ -28,7 +31,7 @@ const ItemSchema = z
   .object({
     id: z.string().optional(),
     line_item_id: z.string().optional(),
-    quantity: z.number().min(1),
+    quantity: z.number().int().min(1).max(10000),
     reason_id: z.string().nullish(),
     note: z.string().nullish(),
   })
@@ -42,7 +45,7 @@ export const StorePostReturnsReqSchema = z.object({
   return_shipping: ReturnShippingSchema.optional(),
   reason: z.string().nullish(),
   description: z.string().nullish(),
-  evidence_urls: z.array(z.string()).optional(),
+  evidence_urls: z.array(safeHttpUrl).max(20).optional(),
   note: z.string().nullish(),
   receive_now: z.boolean().optional(),
   location_id: z.string().nullish(),

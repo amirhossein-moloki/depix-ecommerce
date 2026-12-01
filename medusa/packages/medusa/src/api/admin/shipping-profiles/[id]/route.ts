@@ -3,7 +3,7 @@ import {
   updateShippingProfilesWorkflow,
 } from "@medusajs/core-flows"
 import { HttpTypes, IFulfillmentModuleService } from "@medusajs/framework/types"
-import { Modules } from "@medusajs/framework/utils"
+import { MedusaError, Modules } from "@medusajs/framework/utils"
 import {
   AuthenticatedMedusaRequest,
   MedusaResponse,
@@ -19,6 +19,13 @@ export const GET = async (
     req.scope,
     req.queryConfig.fields
   )
+
+  if (!shippingProfile) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      `Shipping Profile with id: ${req.params.id} not found`
+    )
+  }
 
   res.status(200).json({ shipping_profile: shippingProfile })
 }

@@ -7,12 +7,14 @@ import {
 } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { AdditionalData } from "@medusajs/types"
-import { refetchCart } from "../../helpers"
+import { assertCartOwnership, refetchCart } from "../../helpers"
 
 export const POST = async (
   req: AuthenticatedMedusaRequest<AdditionalData, HttpTypes.SelectParams>,
   res: MedusaResponse<HttpTypes.StoreCartResponse>
 ) => {
+  await assertCartOwnership(req.scope, req.params.id, req.auth_context)
+
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)
 
   await we.run(transferCartCustomerWorkflowId, {

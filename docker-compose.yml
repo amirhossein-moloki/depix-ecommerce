@@ -111,6 +111,7 @@ services:
     volumes:
       - medusa_uploads:/app/static
       - medusa_media_uploads:/app/uploads
+      - medusa_private_storage:/app/private-storage
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       DATABASE_URL: ${MEDUSA_DATABASE_URL:-postgres://postgres:postgres@postgres:5432/depix_db?sslmode=disable}
@@ -124,6 +125,7 @@ services:
       ZIBAL_MERCHANT: ${ZIBAL_MERCHANT:-}
       ZIBAL_CALLBACK_URL: ${ZIBAL_CALLBACK_URL:-}
       PAYMENT_TIMEOUT_MS: ${PAYMENT_TIMEOUT_MS:-15000}
+      TICKET_ATTACHMENTS_DIR: /app/private-storage/ticket-attachments
       PORT: 9000
       HOST: 0.0.0.0
     depends_on:
@@ -244,6 +246,7 @@ volumes:
   redis_data:
   medusa_uploads:
   medusa_media_uploads:
+  medusa_private_storage:
   blog_static:
   blog_media:
   blog_private_media:

@@ -41,6 +41,7 @@ const COMMON_OPTIONS_FIELDS = [
   "shipping_profile_id",
   "provider_id",
   "data",
+  "metadata",
 
   "type.id",
   "type.label",
@@ -391,25 +392,27 @@ export const listShippingOptionsForCartWithPricingWorkflow = createWorkflow(
           (input.options ?? []).map(({ id, data }) => [id, data])
         )
 
-        return shippingOptionsCalculated.map(
-          (so) =>
-            ({
-              id: so.id as string,
-              optionData: so.data,
-              context: {
-                ...setCalculatedShippingPricingContextResult,
-                ...cart,
-                items: filterCartItemsByShippingProfile(
-                  cart.items,
-                  so.shipping_profile_id
-                ),
-                from_location:
-                  fulfillmentSetLocationMap[so.service_zone.fulfillment_set_id],
-              },
-              data: optionDataMap.get(so.id),
-              provider_id: so.provider_id,
-            } as CalculateShippingOptionPriceDTO)
-        )
+        return shippingOptionsCalculated
+          .filter((so: any) => so?.metadata?.is_active !== false)
+          .map(
+            (so) =>
+              ({
+                id: so.id as string,
+                optionData: so.data,
+                context: {
+                  ...setCalculatedShippingPricingContextResult,
+                  ...cart,
+                  items: filterCartItemsByShippingProfile(
+                    cart.items,
+                    so.shipping_profile_id
+                  ),
+                  from_location:
+                    fulfillmentSetLocationMap[so.service_zone.fulfillment_set_id],
+                },
+                data: optionDataMap.get(so.id),
+                provider_id: so.provider_id,
+              } as CalculateShippingOptionPriceDTO)
+          )
       }
     )
 
@@ -430,8 +433,15 @@ export const listShippingOptionsForCartWithPricingWorkflow = createWorkflow(
         prices,
         fulfillmentSetLocationMap,
       }) => {
+        const activeFlatRate = shippingOptionsFlatRate.filter(
+          (so: any) => so?.metadata?.is_active !== false
+        )
+        const activeCalculated = shippingOptionsCalculated.filter(
+          (so: any) => so?.metadata?.is_active !== false
+        )
+
         return [
-          ...shippingOptionsFlatRate.map((shippingOption) => {
+          ...activeFlatRate.map((shippingOption) => {
             const price = shippingOption.calculated_price
 
             return {
@@ -444,7 +454,7 @@ export const listShippingOptionsForCartWithPricingWorkflow = createWorkflow(
                 ],
             }
           }),
-          ...shippingOptionsCalculated.map((shippingOption, index) => {
+          ...activeCalculated.map((shippingOption, index) => {
             return {
               ...shippingOption,
               amount: prices[index]?.calculated_amount,

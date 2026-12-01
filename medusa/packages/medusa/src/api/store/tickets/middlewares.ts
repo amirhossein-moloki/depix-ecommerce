@@ -1,6 +1,7 @@
 import { authenticate, MiddlewareRoute } from "@medusajs/framework/http"
 import multer from "multer"
 import { rejectBlockedCustomer } from "../../utils/reject-blocked-customer"
+import { supportAttachmentRateLimiter } from "../../utils/rate-limit"
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -19,6 +20,7 @@ export const storeTicketRoutesMiddlewares: MiddlewareRoute[] = [
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
       rejectBlockedCustomer,
+      supportAttachmentRateLimiter,
       upload.single("file") as any,
     ],
   },
@@ -28,6 +30,7 @@ export const storeTicketRoutesMiddlewares: MiddlewareRoute[] = [
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
       rejectBlockedCustomer,
+      supportAttachmentRateLimiter,
       upload.single("file") as any,
     ],
   },
@@ -69,6 +72,7 @@ export const storeTicketRoutesMiddlewares: MiddlewareRoute[] = [
     middlewares: [
       authenticate(["customer", "user"], ["session", "bearer"]),
       rejectBlockedCustomer,
+      supportAttachmentRateLimiter,
     ],
   },
 ]

@@ -96,7 +96,10 @@ const AdminPriceRules = z.array(
 // eslint-disable-next-line max-len
 export const AdminCreateShippingOptionPriceWithCurrency = z
   .object({
-    currency_code: z.string(),
+    currency_code: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z]{3}$/, "currency_code must be a 3-letter ISO code"),
     amount: z.number().nonnegative(),
     rules: AdminPriceRules.optional(),
   })
@@ -113,7 +116,11 @@ export const AdminCreateShippingOptionPriceWithRegion = z
 export const AdminUpdateShippingOptionPriceWithCurrency = z
   .object({
     id: z.string().optional(),
-    currency_code: z.string().optional(),
+    currency_code: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z]{3}$/, "currency_code must be a 3-letter ISO code")
+      .optional(),
     amount: z.number().nonnegative().optional(),
     rules: AdminPriceRules.optional(),
   })

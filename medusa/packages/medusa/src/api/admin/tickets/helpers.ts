@@ -93,9 +93,9 @@ export function detectSafeAttachmentMimeType(
     )
   }
 
-  const headText = buffer.subarray(0, 512).toString("utf8").trimStart().toLowerCase()
-  const lowerMime = String(declaredMime || "").toLowerCase()
+  const lowerMime = String(declaredMime || "").toLowerCase().trim()
   const lowerExt = path.extname(String(filename || "")).toLowerCase()
+  const scanText = buffer.toString("latin1").toLowerCase()
 
   if (
     lowerMime.includes("svg") ||
@@ -104,15 +104,17 @@ export function detectSafeAttachmentMimeType(
     lowerExt === ".svg" ||
     lowerExt === ".html" ||
     lowerExt === ".htm" ||
-    headText.startsWith("<svg") ||
-    headText.includes("<svg") ||
-    headText.startsWith("<!doctype") ||
-    headText.startsWith("<html") ||
-    headText.startsWith("<?xml")
+    lowerExt === ".xhtml" ||
+    lowerExt === ".php" ||
+    lowerExt === ".js" ||
+    lowerExt === ".mjs" ||
+    /<\s*(script|iframe|object|embed|svg|html)\b|<\?php|<!doctype\s+html/i.test(
+      scanText
+    )
   ) {
     throw new MedusaError(
       MedusaError.Types.INVALID_DATA,
-      "SVG, HTML, and XML attachments are not allowed."
+      "SVG, HTML, XML, and active script attachments are not allowed."
     )
   }
 
@@ -156,11 +158,22 @@ export function detectSafeAttachmentMimeType(
     )
   }
 
-  if (
-    lowerMime &&
-    lowerMime !== "application/octet-stream" &&
-    lowerMime !== detected
-  ) {
+  const allowedExtensionsByMime: Record<SafeAttachmentMimeType, string[]> = {
+    "image/jpeg": [".jpg", ".jpeg"],
+    "image/png": [".png"],
+    "image/webp": [".webp"],
+    "application/pdf": [".pdf"],
+  }
+  if (lowerExt && !allowedExtensionsByMime[detected].includes(lowerExt)) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      `File extension '${lowerExt}' does not match detected content type '${detected}'.`
+    )
+  }
+
+  const normalizedDeclaredMime =
+    lowerMime === "image/jpg" ? "image/jpeg" : lowerMime
+  if (normalizedDeclaredMime && normalizedDeclaredMime !== detected) {
     throw new MedusaError(
       MedusaError.Types.INVALID_DATA,
       `Declared MIME type '${declaredMime}' does not match file signature '${detected}'.`
@@ -319,15 +332,25 @@ export function resolveStagedAttachments(
   file_size: number
 }> {
   const dir = getTicketAttachmentsDir()
-  const resolved: Array<{
-    original_filename: string
-    storage_path: string
-    mime_type: string
-    file_size: number
+  const uniqueIds = Array.from(
+    new Set(
+      attachmentIds
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim())
+    )
+  )
+
+  const candidates: Array<{
+    metaPath: string
+    item: {
+      original_filename: string
+      storage_path: string
+      mime_type: string
+      file_size: number
+    }
   }> = []
 
-  for (const id of attachmentIds) {
-    if (!id || typeof id !== "string") continue
+  for (const id of uniqueIds) {
     const safeId = path.basename(id)
     const metaPath = path.join(dir, `${safeId}.meta.json`)
     if (!fs.existsSync(metaPath)) {
@@ -362,12 +385,43 @@ export function resolveStagedAttachments(
       }
     }
 
-    resolved.push({
-      original_filename: meta.original_filename,
-      storage_path: meta.storage_path,
-      mime_type: meta.mime_type,
-      file_size: meta.file_size,
+    if (!fs.existsSync(meta.storage_path)) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_FOUND,
+        `Staged attachment binary for '${id}' was not found.`
+      )
+    }
+
+    candidates.push({
+      metaPath,
+      item: {
+        original_filename: meta.original_filename,
+        storage_path: meta.storage_path,
+        mime_type: meta.mime_type,
+        file_size: meta.file_size,
+      },
     })
+  }
+
+  const resolved: Array<{
+    original_filename: string
+    storage_path: string
+    mime_type: string
+    file_size: number
+  }> = []
+
+  for (const entry of candidates) {
+    const consumingPath = `${entry.metaPath}.consuming.${crypto.randomBytes(4).toString("hex")}`
+    try {
+      fs.renameSync(entry.metaPath, consumingPath)
+      fs.unlinkSync(consumingPath)
+    } catch {
+      throw new MedusaError(
+        MedusaError.Types.CONFLICT,
+        "Staged attachment has already been attached or is unavailable."
+      )
+    }
+    resolved.push(entry.item)
   }
 
   return resolved

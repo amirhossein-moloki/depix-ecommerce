@@ -65,8 +65,7 @@ export function extractPromotionMetadataFields(
 
   if (
     usage_limit !== undefined &&
-    rest.limit === undefined &&
-    !rest.is_automatic
+    rest.limit === undefined
   ) {
     rest.limit = usage_limit
   }

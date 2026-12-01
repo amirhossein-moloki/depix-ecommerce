@@ -1,5 +1,5 @@
 import { ILockingProvider } from "@medusajs/framework/types"
-import { isDefined } from "@medusajs/framework/utils"
+import { isDefined, MedusaError } from "@medusajs/framework/utils"
 import { randomUUID } from "node:crypto"
 
 type LockInfo = {
@@ -154,7 +154,10 @@ export class InMemoryLockingProvider implements ILockingProvider {
         return this.acquire_(keys, args, cancellationToken)
       }
 
-      throw new Error(`Failed to acquire lock for key "${key}"`)
+      throw new MedusaError(
+        MedusaError.Types.CONFLICT,
+        `Failed to acquire lock for key "${key}"`
+      )
     }
   }
 

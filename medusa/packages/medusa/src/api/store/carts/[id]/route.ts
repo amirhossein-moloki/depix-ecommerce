@@ -8,6 +8,7 @@ import {
 } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import {
+  assertCartObjectOwnership,
   attachAuthenticatedCustomerToCart,
   reconcileStaleCartPromotions,
   refetchCart,
@@ -23,6 +24,11 @@ export const GET = async (
     req.params.id,
     req.scope,
     req.queryConfig.fields
+  )
+
+  assertCartObjectOwnership(
+    cart,
+    (req as AuthenticatedMedusaRequest).auth_context
   )
 
   const reconciled = await reconcileStaleCartPromotions(req.scope, cart).catch(
@@ -48,11 +54,8 @@ export const POST = async (
     cart: HttpTypes.StoreCart
   }>
 ) => {
-  const actorId = (req as AuthenticatedMedusaRequest).auth_context?.actor_id
-  if (actorId) {
-    await attachAuthenticatedCustomerToCart(req.scope, req.params.id, actorId)
-  }
-
+  const authContext = (req as AuthenticatedMedusaRequest).auth_context
+  const actorId = authContext?.actor_id
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)
   const cartService = (() => {
     try {
@@ -64,6 +67,14 @@ export const POST = async (
   const existingCart = await cartService
     ?.retrieveCart?.(req.params.id)
     .catch(() => null)
+
+  if (existingCart) {
+    assertCartObjectOwnership(existingCart, authContext)
+  }
+
+  if (actorId && !existingCart?.customer_id) {
+    await attachAuthenticatedCustomerToCart(req.scope, req.params.id, actorId)
+  }
 
   const { phone, metadata, ...rest } = req.validatedBody as any
   const inputBody: Record<string, any> = { ...rest }
@@ -96,7 +107,11 @@ export const POST = async (
     },
   })
 
-  if (rest.shipping_address !== undefined) {
+  if (
+    rest.shipping_address !== undefined ||
+    (rest as any).promo_codes !== undefined ||
+    rest.region_id !== undefined
+  ) {
     await recalculateCartShippingAndFreeShipping(req.scope, req.params.id).catch(
       () => false
     )

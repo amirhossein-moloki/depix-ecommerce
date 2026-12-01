@@ -107,6 +107,7 @@ import { storeReviewMediaRoutesMiddlewares } from "./store/reviews/media/middlew
 import { adminAuthRoutesMiddlewares } from "./admin/auth/middlewares"
 import { enforceAdminRbac } from "./admin/users/rbac"
 import { adminSettingsRoutesMiddlewares } from "./admin/settings/middlewares"
+import { rejectBlockedCustomer } from "./utils/reject-blocked-customer"
 
 export default defineMiddlewares([
   ...adminSettingsRoutesMiddlewares,
@@ -118,6 +119,10 @@ export default defineMiddlewares([
   ...adminCategoryRoutesMiddlewares,
   ...adminMediaRoutesMiddlewares,
   ...storeReviewMediaRoutesMiddlewares,
+  {
+    matcher: "/store*",
+    middlewares: [rejectBlockedCustomer],
+  },
   ...storeRoutesMiddlewares,
   {
     matcher: "/admin*",

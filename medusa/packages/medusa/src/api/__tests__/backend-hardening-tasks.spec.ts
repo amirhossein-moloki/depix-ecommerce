@@ -281,6 +281,18 @@ describe("Backend Security & Functional Hardening (TASK-BE-02..11)", () => {
           { query: {}, body: {}, scope: { resolve: jest.fn() } } as any,
           makeRes().res
         )
+      ).rejects.toMatchObject({ type: MedusaError.Types.UNAUTHORIZED })
+
+      await expect(
+        paymentProviderCallback(
+          {
+            auth_context: { actor_id: "cust_1", actor_type: "customer" },
+            query: {},
+            body: {},
+            scope: { resolve: jest.fn() },
+          } as any,
+          makeRes().res
+        )
       ).rejects.toMatchObject({ type: MedusaError.Types.INVALID_DATA })
     })
 

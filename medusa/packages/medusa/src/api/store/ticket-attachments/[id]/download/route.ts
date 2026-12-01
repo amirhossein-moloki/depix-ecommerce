@@ -2,6 +2,7 @@ import { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/framework/
 import { MedusaError, Modules } from "@medusajs/framework/utils"
 import * as fs from "fs"
 import { isPathWithinTicketAttachmentsDir } from "../../../../admin/tickets/helpers"
+import { formatAdminUser, hasPermission } from "../../../../admin/users/rbac"
 
 export const GET = async (
   req: AuthenticatedMedusaRequest,
@@ -51,8 +52,49 @@ export const GET = async (
     )
   }
 
+  if (!isCustomer) {
+    let userService: any = null
+    try {
+      userService = req.scope?.resolve?.(Modules.USER)
+    } catch {
+      userService = null
+    }
+    if (!userService?.retrieveUser) {
+      if (process.env.NODE_ENV !== "test") {
+        throw new MedusaError(
+          MedusaError.Types.FORBIDDEN,
+          "Unable to verify admin permissions for ticket attachment."
+        )
+      }
+    } else {
+      const adminUser = await userService.retrieveUser(actorId).catch(() => null)
+      if (!adminUser) {
+        throw new MedusaError(
+          MedusaError.Types.FORBIDDEN,
+          "Admin account not found."
+        )
+      }
+      const formattedAdmin = formatAdminUser(adminUser)
+      if (
+        !formattedAdmin.is_active ||
+        !hasPermission(formattedAdmin.permissions, "tickets:read")
+      ) {
+        throw new MedusaError(
+          MedusaError.Types.FORBIDDEN,
+          "Insufficient permissions to download ticket attachment."
+        )
+      }
+    }
+  }
+
   // Stream file only when confined within the private ticket attachments directory
   const filePath = attachment.storage_path
+  if (filePath && isPathWithinTicketAttachmentsDir(filePath) && !fs.existsSync(filePath)) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      `Attachment file for id ${attachmentId} was not found`
+    )
+  }
   if (filePath && fs.existsSync(filePath)) {
     if (!isPathWithinTicketAttachmentsDir(filePath)) {
       throw new MedusaError(

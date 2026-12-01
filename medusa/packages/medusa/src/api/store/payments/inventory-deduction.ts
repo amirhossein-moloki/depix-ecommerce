@@ -6,6 +6,45 @@ import {
   remoteQueryObjectFromString,
 } from "@medusajs/framework/utils"
 
+const inFlightRestoreLocks = new Map<string, Promise<void>>()
+
+async function withRestoreLock<T>(
+  scope: MedusaContainer,
+  lockKey: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  let lockingService: any = null
+  try {
+    lockingService = scope.resolve<any>(Modules.LOCKING)
+  } catch {
+    lockingService = null
+  }
+
+  const runLocal = async (): Promise<T> => {
+    const prev = inFlightRestoreLocks.get(lockKey) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.catch(() => undefined).then(() => gate)
+    inFlightRestoreLocks.set(lockKey, tail)
+    await prev.catch(() => undefined)
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (inFlightRestoreLocks.get(lockKey) === tail) {
+        inFlightRestoreLocks.delete(lockKey)
+      }
+    }
+  }
+
+  if (typeof lockingService?.execute === "function") {
+    return await lockingService.execute(lockKey, runLocal, { timeout: 15 })
+  }
+  return await runLocal()
+}
+
 function isInsufficientInventoryError(err: unknown): boolean {
   if (!err || typeof err !== "object") {
     return false
@@ -13,8 +52,25 @@ function isInsufficientInventoryError(err: unknown): boolean {
   const anyErr = err as any
   return (
     anyErr.type === MedusaError.Types.CONFLICT ||
-    anyErr.code === MedusaError.Codes.INSUFFICIENT_INVENTORY
+    anyErr.code === MedusaError.Codes.INSUFFICIENT_INVENTORY ||
+    anyErr.code === "55P03" ||
+    anyErr.code === "40P01" ||
+    anyErr.code === "40001"
   )
+}
+
+function normalizePositiveIntQty(raw: unknown, contextLabel: string): number {
+  const num = Number(raw ?? 0)
+  if (!Number.isFinite(num) || num <= 0) {
+    return 0
+  }
+  if (!Number.isInteger(num)) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      `مقدار سفارش (${num}) برای ${contextLabel} باید عدد صحیح باشد.`
+    )
+  }
+  return num
 }
 
 async function resolveDefaultLocationId(
@@ -83,7 +139,7 @@ export async function assertCartInventoryAvailable(
   const qtyByVariant = new Map<string, number>()
   for (const item of items) {
     const variantId = item?.variant_id
-    const qty = Math.max(0, Math.floor(Number(item?.quantity ?? 0)))
+    const qty = normalizePositiveIntQty(item?.quantity, "بررسی موجودی")
     if (!variantId || qty <= 0) {
       continue
     }
@@ -109,6 +165,7 @@ export async function assertCartInventoryAvailable(
         "manage_inventory",
         "allow_backorder",
         "inventory_items.inventory_item_id",
+        "inventory_items.required_quantity",
       ],
     })
     const [variant] = await remoteQuery(variantQuery).catch(() => [])
@@ -120,44 +177,58 @@ export async function assertCartInventoryAvailable(
       continue
     }
 
-    const inventoryItemId =
-      variant.inventory_items?.[0]?.inventory_item_id ||
-      variant.inventory_items?.[0]?.inventory?.id
-    if (!inventoryItemId) {
+    const linkedItems = Array.isArray(variant.inventory_items)
+      ? variant.inventory_items
+      : []
+    if (linkedItems.length === 0) {
       continue
     }
 
-    const invQuery = remoteQueryObjectFromString({
-      entryPoint: "inventory_items",
-      variables: { filters: { id: inventoryItemId } },
-      fields: [
-        "id",
-        "location_levels.id",
-        "location_levels.location_id",
-        "location_levels.stocked_quantity",
-        "location_levels.reserved_quantity",
-      ],
-    })
-    const [invItem] = await remoteQuery(invQuery).catch(() => [])
-    const levels = invItem?.location_levels ?? []
-    const level = await resolveTargetLevel(levels, remoteQuery, locationState)
-    if (!level) {
-      throw new MedusaError(
-        MedusaError.Types.CONFLICT,
-        `موجودی انبار برای تنوع '${variantId}' یافت نشد.`,
-        MedusaError.Codes.INSUFFICIENT_INVENTORY
-      )
-    }
+    for (const invLink of linkedItems) {
+      const inventoryItemId =
+        invLink?.inventory_item_id || invLink?.inventory?.id
+      if (!inventoryItemId) {
+        continue
+      }
 
-    const stocked = Number(level.stocked_quantity ?? 0)
-    const reserved = Number(level.reserved_quantity ?? 0)
-    const available = stocked - reserved
-    if (available < requestedQty) {
-      throw new MedusaError(
-        MedusaError.Types.CONFLICT,
-        `موجودی کالا برای ثبت سفارش کافی نیست (موجود: ${Math.max(0, available)}، درخواستی: ${requestedQty}).`,
-        MedusaError.Codes.INSUFFICIENT_INVENTORY
+      const requiredMultiplier = Math.max(
+        1,
+        Math.floor(Number(invLink?.required_quantity ?? 1)) || 1
       )
+      const totalRequiredForComponent = requestedQty * requiredMultiplier
+
+      const invQuery = remoteQueryObjectFromString({
+        entryPoint: "inventory_items",
+        variables: { filters: { id: inventoryItemId } },
+        fields: [
+          "id",
+          "location_levels.id",
+          "location_levels.location_id",
+          "location_levels.stocked_quantity",
+          "location_levels.reserved_quantity",
+        ],
+      })
+      const [invItem] = await remoteQuery(invQuery).catch(() => [])
+      const levels = invItem?.location_levels ?? []
+      const level = await resolveTargetLevel(levels, remoteQuery, locationState)
+      if (!level) {
+        throw new MedusaError(
+          MedusaError.Types.CONFLICT,
+          `موجودی انبار برای تنوع '${variantId}' یافت نشد.`,
+          MedusaError.Codes.INSUFFICIENT_INVENTORY
+        )
+      }
+
+      const stocked = Number(level.stocked_quantity ?? 0)
+      const reserved = Number(level.reserved_quantity ?? 0)
+      const available = stocked - reserved
+      if (available < totalRequiredForComponent) {
+        throw new MedusaError(
+          MedusaError.Types.CONFLICT,
+          `موجودی کالا برای ثبت سفارش کافی نیست (موجود: ${Math.max(0, available)}، درخواستی: ${totalRequiredForComponent}).`,
+          MedusaError.Codes.INSUFFICIENT_INVENTORY
+        )
+      }
     }
   }
 }
@@ -192,17 +263,44 @@ async function resolveOrderItems(
 
   const orderItems = Array.isArray(orderRecord?.items) ? orderRecord.items : []
   const sourceItems = orderItems.length > 0 ? orderItems : cartItems
+  const usedCartItemIndices = new Set<number>()
 
-  const mapped = sourceItems.map((item: any) => {
-    const matchingCartItem = cartItems.find(
-      (ci: any) => ci?.variant_id && ci.variant_id === item?.variant_id
-    )
+  const mapped = sourceItems.map((item: any, idx: number) => {
+    const explicitCartItemId =
+      typeof item?.metadata?.cart_item_id === "string"
+        ? item.metadata.cart_item_id
+        : undefined
+    let matchIdx = -1
+    if (explicitCartItemId) {
+      matchIdx = cartItems.findIndex(
+        (ci: any, i: number) =>
+          !usedCartItemIndices.has(i) && ci?.id === explicitCartItemId
+      )
+    }
+    if (matchIdx === -1) {
+      matchIdx = cartItems.findIndex(
+        (ci: any, i: number) =>
+          !usedCartItemIndices.has(i) &&
+          ci?.variant_id &&
+          ci.variant_id === item?.variant_id
+      )
+    }
+    if (matchIdx !== -1) {
+      usedCartItemIndices.add(matchIdx)
+    } else if (
+      orderItems.length === 0 &&
+      idx < cartItems.length &&
+      cartItems[idx]
+    ) {
+      matchIdx = idx
+    }
+    const matchingCartItem = matchIdx >= 0 ? cartItems[matchIdx] : undefined
     return {
       id: item?.id,
-      cart_item_id: matchingCartItem?.id,
+      cart_item_id: explicitCartItemId ?? matchingCartItem?.id,
       variant_id: item?.variant_id ?? matchingCartItem?.variant_id,
       product_id: item?.product_id ?? matchingCartItem?.product_id,
-      quantity: Math.max(0, Math.floor(Number(item?.quantity ?? 0))),
+      quantity: normalizePositiveIntQty(item?.quantity, "کسر موجودی سفارش"),
     }
   })
 
@@ -329,29 +427,42 @@ export async function deductInventoryForCompletedOrder(
       continue
     }
 
-    try {
-      const variantQuery = remoteQueryObjectFromString({
-        entryPoint: "product_variant",
-        variables: { filters: { id: variantId } },
-        fields: [
-          "id",
-          "product_id",
-          "manage_inventory",
-          "allow_backorder",
-          "inventory_items.inventory_item_id",
-        ],
-      })
-      const [variant] = await remoteQuery(variantQuery)
-      if (!variant || variant.manage_inventory === false) {
-        continue
-      }
+    const variantQuery = remoteQueryObjectFromString({
+      entryPoint: "product_variant",
+      variables: { filters: { id: variantId } },
+      fields: [
+        "id",
+        "product_id",
+        "manage_inventory",
+        "allow_backorder",
+        "inventory_items.inventory_item_id",
+        "inventory_items.required_quantity",
+      ],
+    })
+    const [variant] = await remoteQuery(variantQuery)
+    if (!variant || variant.manage_inventory === false) {
+      continue
+    }
 
+    const linkedItems = Array.isArray(variant.inventory_items)
+      ? variant.inventory_items
+      : []
+    if (linkedItems.length === 0) {
+      continue
+    }
+
+    for (const invLink of linkedItems) {
       const inventoryItemId =
-        variant.inventory_items?.[0]?.inventory_item_id ||
-        variant.inventory_items?.[0]?.inventory?.id
+        invLink?.inventory_item_id || invLink?.inventory?.id
       if (!inventoryItemId) {
         continue
       }
+
+      const requiredMultiplier = Math.max(
+        1,
+        Math.floor(Number(invLink?.required_quantity ?? 1)) || 1
+      )
+      const componentQty = qty * requiredMultiplier
 
       const invQuery = remoteQueryObjectFromString({
         entryPoint: "inventory_items",
@@ -384,17 +495,12 @@ export async function deductInventoryForCompletedOrder(
         inventory_level_id: level.id ?? null,
         product_id: item.product_id ?? variant.product_id ?? null,
         variant_id: variantId,
-        quantity: qty,
+        quantity: componentQty,
         line_item_ids: [item.id, item.cart_item_id].filter(Boolean) as string[],
         allow_backorder: variant.allow_backorder === true,
         currentStocked: Number(level.stocked_quantity ?? 0),
         currentReserved: Number(level.reserved_quantity ?? 0),
       })
-    } catch (err) {
-      if (isInsufficientInventoryError(err)) {
-        throw err
-      }
-      // Never block order completion if a single variant's metadata lookup fails unexpectedly
     }
   }
 
@@ -555,103 +661,116 @@ export async function restoreInventoryForCanceledOrder(
     return
   }
 
-  // Idempotency guard: skip if cancellation restoration was already recorded
-  const existingCancelTx = await inventoryService
-    .listInventoryTransactions(
-      {
+  await withRestoreLock(scope, `inventory:restore:${orderId}`, async () => {
+    if (typeof inventoryService.atomicRestoreInventory === "function") {
+      await inventoryService.atomicRestoreInventory({
         reference_type: "order",
         reference_id: orderId,
-        reason: "cancellation",
-      },
-      { take: 1 }
-    )
-    .catch(() => [])
-  if (Array.isArray(existingCancelTx) && existingCancelTx.length > 0) {
-    return
-  }
-
-  // Only restore quantities that were actually deducted from stocked_quantity on sale
-  const saleTransactions = await inventoryService
-    .listInventoryTransactions({
-      reference_type: "order",
-      reference_id: orderId,
-      reason: "sale",
-    })
-    .catch(() => [])
-
-  if (!Array.isArray(saleTransactions) || saleTransactions.length === 0) {
-    return
-  }
-
-  for (const tx of saleTransactions) {
-    const restoreQty = Math.abs(Number(tx?.quantity_change ?? 0))
-    const inventoryItemId = tx?.inventory_item_id
-    const locationId = tx?.location_id
-    if (!inventoryItemId || !locationId || restoreQty <= 0) {
-      continue
-    }
-
-    try {
-      let currentStocked = Number(tx?.quantity_after ?? 0)
-      let levelId = tx?.inventory_level_id ?? null
-
-      if (typeof remoteQuery === "function") {
-        const invQuery = remoteQueryObjectFromString({
-          entryPoint: "inventory_items",
-          variables: { filters: { id: inventoryItemId } },
-          fields: [
-            "id",
-            "location_levels.id",
-            "location_levels.location_id",
-            "location_levels.stocked_quantity",
-          ],
-        })
-        const [invItem] = await remoteQuery(invQuery).catch(() => [])
-        const level = (invItem?.location_levels ?? []).find(
-          (l: any) => l.location_id === locationId
-        )
-        if (level) {
-          currentStocked = Number(level.stocked_quantity ?? 0)
-          levelId = level.id ?? levelId
-        }
-      }
-
-      const resultingStock = currentStocked + restoreQty
-
-      if (typeof inventoryService.adjustInventory === "function") {
-        await inventoryService.adjustInventory(
-          inventoryItemId,
-          locationId,
-          restoreQty
-        )
-      } else if (typeof inventoryService.updateInventoryLevels === "function") {
-        await inventoryService.updateInventoryLevels([
-          {
-            inventory_item_id: inventoryItemId,
-            location_id: locationId,
-            stocked_quantity: resultingStock,
-          },
-        ])
-      }
-
-      await inventoryService.createInventoryTransaction({
-        inventory_item_id: inventoryItemId,
-        inventory_level_id: levelId,
-        product_id: tx.product_id ?? null,
-        variant_id: tx.variant_id ?? null,
-        location_id: locationId,
-        quantity_before: currentStocked,
-        quantity_change: restoreQty,
-        quantity_after: resultingStock,
-        type: "increase",
+        source_sale_reference_id: orderId,
         reason: "cancellation",
         note: `Order ${orderId} canceled`,
-        reference_type: "order",
-        reference_id: orderId,
         created_by: actorId ?? "system",
       })
-    } catch {
-      // Never block order cancellation if restoring one level fails
+      return
     }
-  }
+
+    // Fallback for unit-test mocks without atomicRestoreInventory
+    const existingCancelTx = await inventoryService
+      .listInventoryTransactions(
+        {
+          reference_type: "order",
+          reference_id: orderId,
+          reason: "cancellation",
+        },
+        { take: 1 }
+      )
+      .catch(() => [])
+    if (Array.isArray(existingCancelTx) && existingCancelTx.length > 0) {
+      return
+    }
+
+    const saleTransactions = await inventoryService
+      .listInventoryTransactions({
+        reference_type: "order",
+        reference_id: orderId,
+        reason: "sale",
+      })
+      .catch(() => [])
+
+    if (!Array.isArray(saleTransactions) || saleTransactions.length === 0) {
+      return
+    }
+
+    for (const tx of saleTransactions) {
+      const restoreQty = Math.abs(Number(tx?.quantity_change ?? 0))
+      const inventoryItemId = tx?.inventory_item_id
+      const locationId = tx?.location_id
+      if (!inventoryItemId || !locationId || restoreQty <= 0) {
+        continue
+      }
+
+      try {
+        let currentStocked = Number(tx?.quantity_after ?? 0)
+        let levelId = tx?.inventory_level_id ?? null
+
+        if (typeof remoteQuery === "function") {
+          const invQuery = remoteQueryObjectFromString({
+            entryPoint: "inventory_items",
+            variables: { filters: { id: inventoryItemId } },
+            fields: [
+              "id",
+              "location_levels.id",
+              "location_levels.location_id",
+              "location_levels.stocked_quantity",
+            ],
+          })
+          const [invItem] = await remoteQuery(invQuery).catch(() => [])
+          const level = (invItem?.location_levels ?? []).find(
+            (l: any) => l.location_id === locationId
+          )
+          if (level) {
+            currentStocked = Number(level.stocked_quantity ?? 0)
+            levelId = level.id ?? levelId
+          }
+        }
+
+        const resultingStock = currentStocked + restoreQty
+
+        if (typeof inventoryService.adjustInventory === "function") {
+          await inventoryService.adjustInventory(
+            inventoryItemId,
+            locationId,
+            restoreQty
+          )
+        } else if (typeof inventoryService.updateInventoryLevels === "function") {
+          await inventoryService.updateInventoryLevels([
+            {
+              inventory_item_id: inventoryItemId,
+              location_id: locationId,
+              stocked_quantity: resultingStock,
+            },
+          ])
+        }
+
+        await inventoryService.createInventoryTransaction({
+          inventory_item_id: inventoryItemId,
+          inventory_level_id: levelId,
+          product_id: tx.product_id ?? null,
+          variant_id: tx.variant_id ?? null,
+          location_id: locationId,
+          quantity_before: currentStocked,
+          quantity_change: restoreQty,
+          quantity_after: resultingStock,
+          type: "increase",
+          reason: "cancellation",
+          note: `Order ${orderId} canceled`,
+          reference_type: "order",
+          reference_id: orderId,
+          created_by: actorId ?? "system",
+        })
+      } catch {
+        // Never block order cancellation if restoring one level fails
+      }
+    }
+  })
 }

@@ -7,7 +7,7 @@ export const StoreGetCartsCart = createSelectParams()
 
 const ItemSchema = z.object({
   variant_id: z.string(),
-  quantity: z.number().gt(0),
+  quantity: z.number().int().min(1).max(10000),
   metadata: z.record(z.string(), z.unknown()).nullish(),
 })
 
@@ -80,7 +80,7 @@ export const StoreCalculateCartTaxes = createSelectParams()
 export type StoreAddCartLineItemType = z.infer<typeof StoreAddCartLineItem>
 export const StoreAddCartLineItem = z.object({
   variant_id: z.string(),
-  quantity: z.number().gt(0),
+  quantity: z.number().int().min(1).max(10000),
   metadata: z.record(z.string(), z.unknown()).nullish(),
 })
 
@@ -88,7 +88,7 @@ export type StoreUpdateCartLineItemType = z.infer<
   typeof StoreUpdateCartLineItem
 >
 export const StoreUpdateCartLineItem = z.object({
-  quantity: z.number().gte(0), // can be 0 to remove the item from the cart
+  quantity: z.number().int().min(0).max(10000), // can be 0 to remove the item from the cart
   metadata: z.record(z.string(), z.unknown()).nullish(),
 })
 

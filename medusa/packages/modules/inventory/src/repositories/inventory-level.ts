@@ -21,11 +21,23 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
   InventoryLevel
 ) {
   protected getKnexOrNull(context: Context = {}): any | null {
-    const manager = super.getActiveManager<SqlEntityManager>(context) as any
-    if (typeof manager?.getKnex === "function") {
-      return manager.getKnex()
+    const manager = (context?.transactionManager ??
+      super.getActiveManager<SqlEntityManager>(context)) as any
+    if (typeof manager?.getTransactionContext === "function") {
+      return manager.getTransactionContext() ?? null
     }
     return null
+  }
+
+  protected getReadKnex(context: Context = {}): any {
+    const manager = super.getActiveManager<SqlEntityManager>(context) as any
+    if (typeof manager?.getTransactionContext === "function") {
+      const tx = manager.getTransactionContext()
+      if (tx) {
+        return tx
+      }
+    }
+    return manager.getKnex()
   }
 
   async acquireAdvisoryTransactionLock(
@@ -36,6 +48,7 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
     if (!knex) {
       return
     }
+    await knex.raw("SET LOCAL lock_timeout = '5s'")
     await knex.raw("SELECT pg_advisory_xact_lock(hashtext(?))", [lockKey])
   }
 
@@ -47,6 +60,8 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
     if (!knex || pairs.length === 0) {
       return null
     }
+
+    await knex.raw("SET LOCAL lock_timeout = '5s'")
 
     const deduped = Array.from(
       new Map(
@@ -182,22 +197,65 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
     }
   }
 
+  async atomicIncrementStockedQuantity(
+    inventoryItemId: string,
+    locationId: string,
+    quantity: number,
+    context: Context = {}
+  ): Promise<{ row: LockedInventoryLevelRow; quantityBefore: number } | null> {
+    const knex = this.getKnexOrNull(context)
+    if (!knex) {
+      return null
+    }
+
+    const qty = Number(quantity)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return null
+    }
+
+    const result = await knex.raw(
+      `UPDATE "inventory_level"
+       SET "stocked_quantity" = "stocked_quantity" + ?,
+           "raw_stocked_quantity" = jsonb_set(
+             COALESCE("raw_stocked_quantity", '{"value":"0","precision":20}'::jsonb),
+             '{value}',
+             to_jsonb(("stocked_quantity" + ?)::text)
+           ),
+           "updated_at" = NOW()
+       WHERE "inventory_item_id" = ?
+         AND "location_id" = ?
+         AND "deleted_at" IS NULL
+       RETURNING "id", "inventory_item_id", "location_id", "stocked_quantity", "reserved_quantity", "raw_stocked_quantity", "raw_reserved_quantity"`,
+      [qty, qty, inventoryItemId, locationId]
+    )
+
+    const row = result?.rows?.[0] as LockedInventoryLevelRow | undefined
+    if (!row) {
+      return null
+    }
+
+    const quantityAfter = Number(row.stocked_quantity)
+    return {
+      row,
+      quantityBefore: quantityAfter - qty,
+    }
+  }
+
   async getReservedQuantity(
     inventoryItemId: string,
     locationIds: string[],
     context: Context = {}
   ): Promise<BigNumber> {
-    const manager = super.getActiveManager<SqlEntityManager>(context)
+    const knex = this.getReadKnex(context)
 
-    const result = await manager
-      .getKnex()({ il: "inventory_level" })
+    const result = await knex({ il: "inventory_level" })
       .select("raw_reserved_quantity")
       .whereIn("location_id", locationIds)
       .andWhere("inventory_item_id", inventoryItemId)
       .andWhereRaw("deleted_at IS NULL")
 
     return new BigNumber(
-      MathBN.sum(...result.map((r) => r.raw_reserved_quantity))
+      MathBN.sum(...result.map((r: any) => r.raw_reserved_quantity))
     )
   }
 
@@ -206,7 +264,7 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
     locationIds: string[],
     context: Context = {}
   ): Promise<BigNumber> {
-    const knex = super.getActiveManager<SqlEntityManager>(context).getKnex()
+    const knex = this.getReadKnex(context)
 
     const result = await knex({
       il: "inventory_level",
@@ -218,7 +276,7 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
 
     return new BigNumber(
       MathBN.sum(
-        ...result.map((r) => {
+        ...result.map((r: any) => {
           return MathBN.sub(r.raw_stocked_quantity, r.raw_reserved_quantity)
         })
       )
@@ -230,7 +288,7 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
     locationIds: string[],
     context: Context = {}
   ): Promise<BigNumber> {
-    const knex = super.getActiveManager<SqlEntityManager>(context).getKnex()
+    const knex = this.getReadKnex(context)
 
     const result = await knex({
       il: "inventory_level",
@@ -241,7 +299,7 @@ export class InventoryLevelRepository extends mikroOrmBaseRepositoryFactory(
       .andWhereRaw("deleted_at IS NULL")
 
     return new BigNumber(
-      MathBN.sum(...result.map((r) => r.raw_stocked_quantity))
+      MathBN.sum(...result.map((r: any) => r.raw_stocked_quantity))
     )
   }
 }

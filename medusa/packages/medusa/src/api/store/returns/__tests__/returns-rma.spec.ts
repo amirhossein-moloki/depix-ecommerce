@@ -119,6 +119,22 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
       })
     )
 
+    // POST /store/returns/:id/shipment rejects requested return before admin approval
+    await expect(
+      storeSubmitShipment(
+        {
+          params: { id: "return_1" },
+          auth_context: { actor_id: "cust_1" },
+          validatedBody: { method: "tipax", tracking_code: "TPX-12345" },
+          scope: { resolve },
+        } as any,
+        makeRes().res
+      )
+    ).rejects.toThrow("Return must be approved first")
+
+    // Approve return before customer submits shipment
+    createdReturn.metadata.rma_status = "approved"
+
     // POST /store/returns/:id/shipment
     const { res: shipRes, json: shipJson } = makeRes()
     await storeSubmitShipment(

@@ -35,7 +35,10 @@ export class DatabaseMigrator {
     }
 
     await this.executor.query(sql);
-    await this.executor.query(`INSERT INTO schema_migrations (version) VALUES ($1)`, [version]);
+    await this.executor.query(
+      `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+      [version],
+    );
 
     return true;
   }
@@ -46,19 +49,36 @@ export class DatabaseMigrator {
       return applied;
     }
 
-    const files = fs
-      .readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
-
-    for (const file of files) {
-      const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
-      const wasApplied = await this.runMigration(file, sql);
-      if (wasApplied) {
-        applied.push(file);
-      }
+    let lockAcquired = false;
+    try {
+      await this.executor.query(`SELECT pg_advisory_lock(7391042159)`);
+      lockAcquired = true;
+    } catch {
+      // In-memory engines (e.g., pg-mem) do not implement pg_advisory_lock
+      lockAcquired = false;
     }
 
-    return applied;
+    try {
+      const files = fs
+        .readdirSync(migrationsDir)
+        .filter((f) => f.endsWith('.sql'))
+        .sort();
+
+      for (const file of files) {
+        const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
+        const wasApplied = await this.runMigration(file, sql);
+        if (wasApplied) {
+          applied.push(file);
+        }
+      }
+
+      return applied;
+    } finally {
+      if (lockAcquired) {
+        await this.executor
+          .query(`SELECT pg_advisory_unlock(7391042159)`)
+          .catch(() => undefined);
+      }
+    }
   }
 }

@@ -55,14 +55,35 @@ export const POST = async (
     )
   }
 
-  const stagedAttachments = Array.isArray(attachment_ids) && attachment_ids.length > 0
-    ? resolveStagedAttachments(attachment_ids)
-    : []
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      if (att && typeof att === "object" && "storage_path" in att) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "Direct storage_path in attachments is not allowed. Upload files via /admin/ticket-attachments and pass attachment_ids."
+        )
+      }
+    }
+  }
 
-  const allAttachments = [
-    ...(Array.isArray(attachments) ? attachments : []),
-    ...stagedAttachments,
+  const normalizedAttachmentIds: string[] = [
+    ...(Array.isArray(attachment_ids) ? attachment_ids : []),
+    ...(Array.isArray(attachments)
+      ? attachments
+          .map((a: any) =>
+            typeof a === "string" ? a : a?.attachment_id ?? a?.id
+          )
+          .filter(Boolean)
+      : []),
   ]
+
+  const allAttachments =
+    normalizedAttachmentIds.length > 0
+      ? resolveStagedAttachments(normalizedAttachmentIds, {
+          ownerId: actorId,
+          ownerType: "user",
+        })
+      : []
 
   const senderName = await resolveAdminDisplayName(req.scope, actorId)
 

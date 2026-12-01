@@ -88,12 +88,24 @@ export const POST = async (
   }
 
   if (Array.isArray(rest.prices)) {
-    cleanUpdate.prices = rest.prices.map((p: any) => ({
-      ...p,
-      ...(p?.amount !== undefined
-        ? { amount: normalizeAdminShippingAmountToIrr(p.amount, priceUnit) }
-        : {}),
-    }))
+    cleanUpdate.prices = rest.prices.map((p: any) => {
+      const rawCurrency =
+        typeof p?.currency_code === "string"
+          ? p.currency_code.trim().toLowerCase()
+          : undefined
+      const isIrtCurrency = rawCurrency === "irt"
+      const normalizedCurrency = isIrtCurrency ? "irr" : rawCurrency
+      const effectiveUnit: "irr" | "irt" = isIrtCurrency ? "irt" : priceUnit
+      return {
+        ...p,
+        ...(normalizedCurrency !== undefined
+          ? { currency_code: normalizedCurrency }
+          : {}),
+        ...(p?.amount !== undefined
+          ? { amount: normalizeAdminShippingAmountToIrr(p.amount, effectiveUnit) }
+          : {}),
+      }
+    })
   } else if (amount_irr !== undefined) {
     const normalizedAmount = normalizeAdminShippingAmountToIrr(
       amount_irr,
@@ -161,6 +173,17 @@ export const DELETE = async (
   res: MedusaResponse<HttpTypes.AdminShippingOptionDeleteResponse>
 ) => {
   const shippingOptionId = req.params.id
+  const existing = await refetchShippingOption(
+    shippingOptionId,
+    req.scope,
+    ["id"]
+  )
+  if (!existing) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      `Shipping Option with id: ${shippingOptionId} not found`
+    )
+  }
 
   const workflow = deleteShippingOptionsWorkflow(req.scope)
 

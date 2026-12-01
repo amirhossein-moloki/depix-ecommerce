@@ -3,6 +3,7 @@ import {
   MedusaRequest,
   MedusaResponse,
 } from "@medusajs/framework/http"
+import { normalizePhoneNumber } from "@medusajs/notification-sms"
 
 export type RateLimitRule = {
   /** Redis/memory bucket identifier */
@@ -27,6 +28,7 @@ type MemoryCounter = {
   expiresAt: number
 }
 
+const MAX_MEMORY_STORE_ENTRIES = 10_000
 const memoryStore = new Map<string, MemoryCounter>()
 
 const INCREMENT_WITH_TTL_LUA = `
@@ -35,6 +37,10 @@ if current == 1 then
   redis.call("PEXPIRE", KEYS[1], ARGV[1])
 end
 local pttl = redis.call("PTTL", KEYS[1])
+if pttl < 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  pttl = tonumber(ARGV[1])
+end
 return {current, pttl}
 `
 
@@ -51,38 +57,50 @@ export function normalizeRateLimitPhone(rawPhone: unknown): string | null {
   if (typeof rawPhone !== "string" && typeof rawPhone !== "number") {
     return null
   }
-  const ascii = normalizeDigits(String(rawPhone))
-    .trim()
-    .replace(/[\s\-()]/g, "")
+  const ascii = normalizeDigits(String(rawPhone)).trim()
   if (!ascii) {
     return null
   }
-  if (ascii.startsWith("+98")) {
-    return ascii
+  const internationalNormalized = ascii.replace(/^0098/, "+98")
+  const e164 = normalizePhoneNumber(internationalNormalized)
+  if (!e164) {
+    return null
   }
-  if (ascii.startsWith("0098")) {
-    return `+98${ascii.slice(4)}`
+  return e164.toLowerCase()
+}
+
+function isTrustedProxyAddress(ip: string): boolean {
+  const normalized = ip.replace(/^::ffff:/i, "").trim().toLowerCase()
+  if (
+    normalized === "::1" ||
+    normalized === "localhost" ||
+    normalized.startsWith("127.") ||
+    normalized.startsWith("10.") ||
+    normalized.startsWith("192.168.") ||
+    normalized.startsWith("fc") ||
+    normalized.startsWith("fd") ||
+    normalized.startsWith("fe80:")
+  ) {
+    return true
   }
-  if (ascii.startsWith("98") && ascii.length >= 12) {
-    return `+${ascii}`
+  if (normalized.startsWith("172.")) {
+    const second = Number(normalized.split(".")[1])
+    if (Number.isInteger(second) && second >= 16 && second <= 31) {
+      return true
+    }
   }
-  if (ascii.startsWith("09") && ascii.length === 11) {
-    return `+98${ascii.slice(1)}`
-  }
-  if (ascii.startsWith("9") && ascii.length === 10) {
-    return `+98${ascii}`
-  }
-  return ascii.toLowerCase()
+  return false
 }
 
 export function extractClientIp(req: MedusaRequest): string {
-  const xff = (req.headers as any)?.["x-forwarded-for"]
-  if (typeof xff === "string" && xff.trim()) {
-    const first = xff.split(",")[0]?.trim()
-    if (first) return first
-  } else if (Array.isArray(xff) && xff[0]) {
-    const first = String(xff[0]).split(",")[0]?.trim()
-    if (first) return first
+  const socketIp =
+    (req as any).ip ||
+    (req.socket as any)?.remoteAddress ||
+    (req.connection as any)?.remoteAddress ||
+    ""
+
+  if (typeof socketIp === "string" && socketIp.trim() && !isTrustedProxyAddress(socketIp)) {
+    return socketIp.trim()
   }
 
   const realIp = (req.headers as any)?.["x-real-ip"]
@@ -90,12 +108,24 @@ export function extractClientIp(req: MedusaRequest): string {
     return realIp.trim()
   }
 
-  return (
-    (req as any).ip ||
-    (req.socket as any)?.remoteAddress ||
-    (req.connection as any)?.remoteAddress ||
-    "unknown"
-  )
+  const xff = (req.headers as any)?.["x-forwarded-for"]
+  if (typeof xff === "string" && xff.trim()) {
+    const parts = xff
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean)
+    const rightmost = parts[parts.length - 1]
+    if (rightmost) return rightmost
+  } else if (Array.isArray(xff) && xff.length > 0) {
+    const parts = xff
+      .flatMap((entry) => String(entry).split(","))
+      .map((part) => part.trim())
+      .filter(Boolean)
+    const rightmost = parts[parts.length - 1]
+    if (rightmost) return rightmost
+  }
+
+  return (typeof socketIp === "string" && socketIp.trim()) || "unknown"
 }
 
 function getRedisClient(explicitClient?: any): any | null {
@@ -103,7 +133,10 @@ function getRedisClient(explicitClient?: any): any | null {
     return explicitClient
   }
 
-  if (process.env.NODE_ENV === "test") {
+  if (
+    process.env.NODE_ENV === "test" &&
+    process.env.RATE_LIMIT_USE_REDIS_IN_TEST !== "1"
+  ) {
     return null
   }
 
@@ -112,7 +145,7 @@ function getRedisClient(explicitClient?: any): any | null {
   }
   sharedRedisInitAttempted = true
 
-  const redisUrl = process.env.REDIS_URL
+  const redisUrl = process.env.REDIS_URL || process.env.MEDUSA_REDIS_URL
   if (!redisUrl) {
     return null
   }
@@ -121,7 +154,7 @@ function getRedisClient(explicitClient?: any): any | null {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Redis = require("ioredis")
     const client = new Redis(redisUrl, {
-      lazyConnect: true,
+      lazyConnect: false,
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
       connectTimeout: 1000,
@@ -137,6 +170,45 @@ function getRedisClient(explicitClient?: any): any | null {
   return sharedRedisClient
 }
 
+export function getSharedRedisClient(): any | null {
+  const client = getRedisClient()
+  if (client && client.status === "ready") {
+    return client
+  }
+  return null
+}
+
+export async function resetRateLimitRedisClient(): Promise<void> {
+  const client = sharedRedisClient
+  sharedRedisClient = null
+  sharedRedisInitAttempted = false
+  if (client) {
+    try {
+      await client.quit?.()
+    } catch {
+      client.disconnect?.()
+    }
+  }
+}
+
+function pruneAndCapMemoryStore(now: number): void {
+  if (memoryStore.size < MAX_MEMORY_STORE_ENTRIES) {
+    return
+  }
+  for (const [k, entry] of memoryStore.entries()) {
+    if (entry.expiresAt <= now) {
+      memoryStore.delete(k)
+    }
+  }
+  while (memoryStore.size >= MAX_MEMORY_STORE_ENTRIES) {
+    const oldestKey = memoryStore.keys().next().value
+    if (oldestKey === undefined) {
+      break
+    }
+    memoryStore.delete(oldestKey)
+  }
+}
+
 async function incrementCounter(
   key: string,
   windowSeconds: number,
@@ -144,8 +216,12 @@ async function incrementCounter(
 ): Promise<{ count: number; retryAfterSeconds: number }> {
   const windowMs = windowSeconds * 1000
   const client = getRedisClient(redisClient)
+  const canUseRedis =
+    client &&
+    typeof client.eval === "function" &&
+    (Boolean(redisClient) || client.status === "ready")
 
-  if (client && typeof client.eval === "function") {
+  if (canUseRedis) {
     try {
       const result = (await client.eval(
         INCREMENT_WITH_TTL_LUA,
@@ -167,6 +243,7 @@ async function incrementCounter(
   const now = Date.now()
   const existing = memoryStore.get(key)
   if (!existing || existing.expiresAt <= now) {
+    pruneAndCapMemoryStore(now)
     const expiresAt = now + windowMs
     memoryStore.set(key, { count: 1, expiresAt })
     return {
@@ -264,9 +341,15 @@ function getIdentifierAndIpKeys(req: MedusaRequest): {
 } {
   const ip = extractClientIp(req)
   const body = (req as any).validatedBody ?? (req.body as any) ?? {}
-  const raw = body?.email ?? body?.username
-  const identifier =
-    typeof raw === "string" && raw.trim() ? raw.trim().toLowerCase() : null
+  const rawEmail =
+    typeof body?.email === "string" ? body.email.trim().toLowerCase() : ""
+  const rawUser =
+    typeof body?.username === "string"
+      ? body.username.trim().toLowerCase()
+      : typeof body?.identifier === "string"
+        ? body.identifier.trim().toLowerCase()
+        : ""
+  const identifier = rawEmail || rawUser || null
   return { ip, identifier }
 }
 
@@ -361,6 +444,29 @@ export const adminLoginRateLimiter = createRateLimiter({
       bucket: "ip",
       windowSeconds: 300,
       maxRequests: 15,
+      getKeys: (req) => [extractClientIp(req)],
+    },
+  ],
+})
+
+export const supportAttachmentRateLimiter = createRateLimiter({
+  prefix: "support_attachment",
+  message:
+    "تعداد درخواست‌های آپلود یا دانلود پیوست تیکت بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.",
+  rules: [
+    {
+      bucket: "actor_or_ip",
+      windowSeconds: 60,
+      maxRequests: 20,
+      getKeys: (req) => {
+        const actorId = (req as any).auth_context?.actor_id
+        return actorId ? [`actor:${actorId}`] : [`ip:${extractClientIp(req)}`]
+      },
+    },
+    {
+      bucket: "ip",
+      windowSeconds: 60,
+      maxRequests: 40,
       getKeys: (req) => [extractClientIp(req)],
     },
   ],

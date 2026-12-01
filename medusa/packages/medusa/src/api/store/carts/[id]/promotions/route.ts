@@ -1,8 +1,12 @@
 import { updateCartPromotionsWorkflowId } from "@medusajs/core-flows"
-import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
+import {
+  AuthenticatedMedusaRequest,
+  MedusaRequest,
+  MedusaResponse,
+} from "@medusajs/framework/http"
 import { HttpTypes } from "@medusajs/framework/types"
 import { MedusaError, Modules, PromotionActions } from "@medusajs/framework/utils"
-import { refetchCart } from "../../helpers"
+import { assertCartOwnership, refetchCart } from "../../helpers"
 import { recalculateCartShippingAndFreeShipping } from "../../../shipping-options/free-shipping"
 
 export const POST = async (
@@ -12,6 +16,12 @@ export const POST = async (
   >,
   res: MedusaResponse<HttpTypes.StoreCartResponse>
 ) => {
+  await assertCartOwnership(
+    req.scope,
+    req.params.id,
+    (req as AuthenticatedMedusaRequest).auth_context
+  )
+
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)
   const payload = req.validatedBody
   const promoCodes = payload.promo_codes ?? (payload.code ? [payload.code] : [])
@@ -109,6 +119,12 @@ export const DELETE = async (
     cart: HttpTypes.StoreCart
   }>
 ) => {
+  await assertCartOwnership(
+    req.scope,
+    req.params.id,
+    (req as AuthenticatedMedusaRequest).auth_context
+  )
+
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)
   const payload = req.validatedBody
 

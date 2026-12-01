@@ -457,6 +457,7 @@ describe("StoreAddress postexCityCode, Product Automatic Promotions & Cart Promo
       authority: "A0001",
       status: "OK",
       provider: "zarinpal",
+      customerId: "cus_1",
     })
 
     expect(res.verified).toBe(true)

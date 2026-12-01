@@ -143,13 +143,16 @@ describe("safeHttpUrl", () => {
   it.each([
     ["https://example.com/tracking/123", "https URL"],
     ["http://example.com/label.pdf", "http URL"],
+    ["/uploads/size-guides/guide-1.png", "relative /uploads/ path"],
     ["", "empty string"],
-    ["#", "placeholder hash"],
   ])("accepts %s (%s)", (value) => {
     expect(safeHttpUrl.safeParse(value).success).toBe(true)
   })
 
   it.each([
+    "#",
+    "//evil.example.com/uploads/x.png",
+    "/uploads/../etc/passwd",
     "javascript:alert(document.domain)",
     "JavaScript:alert(1)",
     "  javascript:alert(1)",

@@ -690,11 +690,11 @@ describe("Zibal Payment Platform Integration & Redirect Flow", () => {
         message: "success",
       }))
 
-      const cart: any = { id: "cart_timeout", total: 300000, currency_code: "irr", metadata: {} }
+      const cart: any = { id: "cart_timeout", customer_id: "cust_timeout_1", total: 300000, currency_code: "irr", metadata: {} }
       const { scope, completeCalls } = createMockScope(cart)
       const { res: initRes, json: initJson } = makeRes()
 
-      await initiatePayment({ validatedBody: { cart_id: "cart_timeout", provider: "zibal" }, scope } as any, initRes)
+      await initiatePayment({ validatedBody: { cart_id: "cart_timeout", provider: "zibal" }, auth_context: { actor_id: "cust_timeout_1", actor_type: "customer" }, scope } as any, initRes)
       const { payment_id, track_id } = initJson.mock.calls[0][0]
 
       const { res: cbRes, redirect } = makeRes()
@@ -716,7 +716,7 @@ describe("Zibal Payment Platform Integration & Redirect Flow", () => {
 
       // Inquiry endpoint works
       const { res: inqRes, status: inqStatus, json: inqJson } = makeRes()
-      await inquirePayment({ params: { id: payment_id }, scope } as any, inqRes)
+      await inquirePayment({ params: { id: payment_id }, auth_context: { actor_id: "cust_timeout_1", actor_type: "customer" }, scope } as any, inqRes)
       expect(inqStatus).toHaveBeenCalledWith(200)
       expect(inqJson).toHaveBeenCalledWith({
         payment_id,
@@ -1067,19 +1067,19 @@ describe("Zibal Payment Platform Integration & Redirect Flow", () => {
       }))
 
       const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
-      const cart: any = { id: "cart_err_detail", total: 120000, currency_code: "irr", metadata: {} }
+      const cart: any = { id: "cart_err_detail", customer_id: "cust_err_1", total: 120000, currency_code: "irr", metadata: {} }
       const { scope } = createMockScope(cart)
 
       const { res: initRes, json: initJson } = makeRes()
       await initiatePayment(
-        { validatedBody: { cart_id: "cart_err_detail", provider: "zibal" }, scope } as any,
+        { validatedBody: { cart_id: "cart_err_detail", provider: "zibal" }, auth_context: { actor_id: "cust_err_1", actor_type: "customer" }, scope } as any,
         initRes
       )
       const { payment_id, track_id } = initJson.mock.calls[0][0]
 
       await expect(
         verifyPayment(
-          { validatedBody: { cart_id: "cart_err_detail", track_id }, scope } as any,
+          { validatedBody: { cart_id: "cart_err_detail", track_id }, auth_context: { actor_id: "cust_err_1", actor_type: "customer" }, scope } as any,
           makeRes().res
         )
       ).rejects.toThrow("code: 202")
@@ -1110,7 +1110,7 @@ describe("Zibal Payment Platform Integration & Redirect Flow", () => {
         message: "ok",
       }))
       const { res: inqRes, json: inqJson } = makeRes()
-      await inquirePayment({ params: { id: payment_id }, scope } as any, inqRes)
+      await inquirePayment({ params: { id: payment_id }, auth_context: { actor_id: "cust_err_1", actor_type: "customer" }, scope } as any, inqRes)
       expect(inqJson.mock.calls[0][0]).toMatchObject({
         payment_id,
         failure_reason: "verification_failed",

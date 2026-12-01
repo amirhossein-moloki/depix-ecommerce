@@ -95,6 +95,7 @@ export const storeOrderRoutesMiddlewares: MiddlewareRoute[] = [
     matcher: "/store/orders/:id/transfer/cancel",
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformQuery(
         StoreGetOrderParams,
         QueryConfig.retrieveTransformQueryConfig

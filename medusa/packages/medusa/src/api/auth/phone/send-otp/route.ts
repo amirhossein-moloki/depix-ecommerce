@@ -5,7 +5,11 @@ import {
   normalizePhoneNumber,
   SmsNotificationService,
 } from "@medusajs/notification-sms"
+import { getSharedRedisClient } from "../../../utils/rate-limit"
 import { SendOtpRequestType } from "../validators"
+
+const MAX_MEMORY_OTP_ENTRIES = 10_000
+const otpPhoneQueues = new Map<string, Promise<unknown>>()
 
 // In-memory fallback OTP storage if cache module service is not configured
 export const memoryOtpStore = new Map<string, { code: string; expiresAt: number }>()
@@ -14,7 +18,60 @@ export const memoryOtpAttemptStore = new Map<
   { count: number; expiresAt: number }
 >()
 
+export function pruneOtpMemoryMaps(now = Date.now()): void {
+  if (memoryOtpStore.size >= MAX_MEMORY_OTP_ENTRIES) {
+    for (const [k, v] of memoryOtpStore.entries()) {
+      if (v.expiresAt <= now) memoryOtpStore.delete(k)
+    }
+    while (memoryOtpStore.size >= MAX_MEMORY_OTP_ENTRIES) {
+      const oldest = memoryOtpStore.keys().next().value
+      if (oldest === undefined) break
+      memoryOtpStore.delete(oldest)
+    }
+  }
+  if (memoryOtpAttemptStore.size >= MAX_MEMORY_OTP_ENTRIES) {
+    for (const [k, v] of memoryOtpAttemptStore.entries()) {
+      if (v.expiresAt <= now) memoryOtpAttemptStore.delete(k)
+    }
+    while (memoryOtpAttemptStore.size >= MAX_MEMORY_OTP_ENTRIES) {
+      const oldest = memoryOtpAttemptStore.keys().next().value
+      if (oldest === undefined) break
+      memoryOtpAttemptStore.delete(oldest)
+    }
+  }
+}
+
+export async function withPhoneOtpLock<T>(
+  normalizedPhone: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = otpPhoneQueues.get(normalizedPhone) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = prev.then(() => gate, () => gate)
+  otpPhoneQueues.set(normalizedPhone, tail)
+
+  try {
+    await prev.catch(() => undefined)
+    return await fn()
+  } finally {
+    release()
+    if (otpPhoneQueues.get(normalizedPhone) === tail) {
+      otpPhoneQueues.delete(normalizedPhone)
+    }
+  }
+}
+
+export function isValidE164Phone(normalizedPhone: string): boolean {
+  return /^\+[1-9]\d{7,14}$/.test(normalizedPhone)
+}
+
 export const isSkipOtpEnabled = (): boolean => {
+  if ((process.env.NODE_ENV || "").toLowerCase().trim() === "production") {
+    return false
+  }
   const val = (process.env.SKIP_OTP || process.env.skip_otp || "").toLowerCase().trim()
   return val === "true" || val === "1"
 }
@@ -33,7 +90,7 @@ export const POST = async (
   }
 
   const normalizedPhone = normalizePhoneNumber(phone)
-  if (!normalizedPhone) {
+  if (!normalizedPhone || !isValidE164Phone(normalizedPhone)) {
     throw new MedusaError(
       MedusaError.Types.INVALID_DATA,
       `Invalid phone number format: ${phone}`
@@ -50,25 +107,43 @@ export const POST = async (
   const cacheKey = `otp:phone:${normalizedPhone}`
   const attemptCacheKey = `otp:attempts:${normalizedPhone}`
 
-  // Try saving to Medusa Cache module service, fallback to memoryOtpStore
-  try {
-    const cacheService = req.scope.resolve<any>(Modules.CACHE)
-    if (cacheService && typeof cacheService.set === "function") {
-      await cacheService.set(cacheKey, { code }, ttlSeconds)
-      await cacheService.invalidate?.(attemptCacheKey).catch(() => undefined)
-    } else {
-      memoryOtpStore.set(cacheKey, {
-        code,
-        expiresAt: Date.now() + ttlSeconds * 1000,
-      })
+  await withPhoneOtpLock(normalizedPhone, async () => {
+    let savedToRedis = false
+    const redis = getSharedRedisClient()
+    if (redis) {
+      try {
+        await redis.set(cacheKey, JSON.stringify({ code }), "EX", ttlSeconds)
+        await redis.del(attemptCacheKey)
+        savedToRedis = true
+      } catch {
+        savedToRedis = false
+      }
     }
-  } catch {
-    memoryOtpStore.set(cacheKey, {
-      code,
-      expiresAt: Date.now() + ttlSeconds * 1000,
-    })
-  }
-  memoryOtpAttemptStore.delete(attemptCacheKey)
+
+    if (!savedToRedis) {
+      // Try saving to Medusa Cache module service, fallback to memoryOtpStore
+      try {
+        const cacheService = req.scope.resolve<any>(Modules.CACHE)
+        if (cacheService && typeof cacheService.set === "function") {
+          await cacheService.set(cacheKey, { code }, ttlSeconds)
+          await cacheService.invalidate?.(attemptCacheKey).catch(() => undefined)
+        } else {
+          pruneOtpMemoryMaps()
+          memoryOtpStore.set(cacheKey, {
+            code,
+            expiresAt: Date.now() + ttlSeconds * 1000,
+          })
+        }
+      } catch {
+        pruneOtpMemoryMaps()
+        memoryOtpStore.set(cacheKey, {
+          code,
+          expiresAt: Date.now() + ttlSeconds * 1000,
+        })
+      }
+    }
+    memoryOtpAttemptStore.delete(attemptCacheKey)
+  })
 
   // Send OTP via SMS Notification Service unless skipOtp is enabled
   let logger: any

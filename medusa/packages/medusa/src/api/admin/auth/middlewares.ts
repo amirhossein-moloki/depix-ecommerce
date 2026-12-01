@@ -7,9 +7,9 @@ import { adminLoginRateLimiter } from "../../utils/rate-limit"
 
 export const AdminLoginBody = z
   .object({
-    email: z.string().optional(),
-    username: z.string().optional(),
-    password: z.string().min(1),
+    email: z.string().trim().min(1).max(255).optional(),
+    username: z.string().trim().min(1).max(255).optional(),
+    password: z.string().min(1).max(255),
   })
   .refine((data) => Boolean(data.email || data.username), {
     message: "Either email or username is required",

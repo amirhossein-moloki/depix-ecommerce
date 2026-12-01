@@ -61,5 +61,16 @@ export const POST = async (
     },
   })
 
-  res.status(200).json({ order: result as HttpTypes.StoreOrder })
+  const isGuestOrder = !order.customer_id
+  if (isGuestOrder) {
+    // Do not expose full guest PII prior to transfer token confirmation
+    return res.status(200).json({
+      order: {
+        id: result.id,
+        transfer_requested: true,
+      } as unknown as HttpTypes.StoreOrder,
+    })
+  }
+
+  return res.status(200).json({ order: result as HttpTypes.StoreOrder })
 }

@@ -1,10 +1,24 @@
 import { z } from "@medusajs/framework/zod"
 
 export const ResetPasswordRequest = z.object({
-  identifier: z.string(),
+  identifier: z.string().trim().min(1).max(255),
   metadata: z.record(z.string(), z.unknown()).optional().default({}),
 })
 export type ResetPasswordRequestType = z.infer<typeof ResetPasswordRequest>
+
+export const UserEmailPassRequest = z
+  .object({
+    email: z.string().trim().min(1).max(255).optional(),
+    identifier: z.string().trim().min(1).max(255).optional(),
+    username: z.string().trim().min(1).max(255).optional(),
+    password: z.string().min(1).max(255),
+  })
+  .passthrough()
+  .refine(
+    (data) => Boolean(data.email || data.identifier || data.username),
+    "Email or identifier is required"
+  )
+export type UserEmailPassRequestType = z.infer<typeof UserEmailPassRequest>
 
 export const VerificationRequest = z.object({
   entity_id: z.string().min(1),

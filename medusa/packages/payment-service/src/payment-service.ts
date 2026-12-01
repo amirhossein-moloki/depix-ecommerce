@@ -7,6 +7,7 @@ import {
   IdempotencyRepository,
   WebhookEventRepository,
   Payment,
+  PaymentStateMachine,
   PaymentStatus,
   Transaction,
   TransactionType,
@@ -601,6 +602,41 @@ export class PaymentApplicationService {
     );
   }
 
+  /**
+   * Parses a browser/gateway callback without mutating persistent payment state.
+   */
+  public async parseCallback(
+    gatewayId: string,
+    request: CallbackRequest,
+  ): Promise<CallbackProcessingOutput> {
+    this.logger.info?.('Parsing browser callback', { gatewayId });
+
+    const gateway = this.registry.getActiveGateway(gatewayId, GatewayCapability.CALLBACK);
+
+    const callbackCapableGateway = gateway as unknown as CanHandleCallback;
+    if (typeof callbackCapableGateway.parseCallback !== 'function') {
+      throw new UnsupportedCapabilityError(gateway.id, GatewayCapability.CALLBACK);
+    }
+
+    const parsed = await callbackCapableGateway.parseCallback(request);
+
+    let payment: Payment | null = null;
+    if (parsed.paymentId) {
+      payment = await this.paymentRepo.findById(parsed.paymentId);
+    } else if (parsed.gatewayTransactionId) {
+      payment = await this.paymentRepo.findByExternalId(parsed.gatewayTransactionId);
+    }
+
+    return {
+      payment: payment || undefined,
+      isSuccess: parsed.isSuccess,
+      paymentId: parsed.paymentId,
+      gatewayTransactionId: parsed.gatewayTransactionId,
+      reference: parsed.reference,
+      rawData: parsed.rawData,
+    };
+  }
+
   public async handleCallback(
     gatewayId: string,
     request: CallbackRequest,
@@ -623,12 +659,19 @@ export class PaymentApplicationService {
       payment = await this.paymentRepo.findByExternalId(parsed.gatewayTransactionId);
     }
 
-    if (payment) {
+    if (
+      payment &&
+      payment.status !== PaymentStatus.CALLBACK_RECEIVED &&
+      PaymentStateMachine.canTransition(
+        payment.status,
+        PaymentStatus.CALLBACK_RECEIVED
+      )
+    ) {
       try {
         payment.transitionTo(PaymentStatus.CALLBACK_RECEIVED);
         payment = await this.paymentRepo.update(payment, payment.version);
       } catch {
-        // If transition to CALLBACK_RECEIVED is not allowed (e.g. already SUCCESS/FAILED), keep current payment state
+        // Ignore non-applicable state transition or optimistic lock conflict
       }
     }
 

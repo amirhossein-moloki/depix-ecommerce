@@ -42,6 +42,18 @@ export function getHttpResponseFromError(err: any): ErrorHttpResponse {
     }
   }
 
+  if (err?.name === "MulterError") {
+    const isTooLarge = err.code === "LIMIT_FILE_SIZE"
+    return {
+      statusCode: isTooLarge ? 413 : 400,
+      body: {
+        code: isTooLarge ? "payload_too_large" : INVALID_REQUEST_ERROR,
+        type: INVALID_REQUEST_ERROR,
+        message: err.message || "File upload error.",
+      },
+    }
+  }
+
   const error = formatException(err)
   const errorType = error.type || error.name
   const body: ErrorHttpResponse["body"] = {

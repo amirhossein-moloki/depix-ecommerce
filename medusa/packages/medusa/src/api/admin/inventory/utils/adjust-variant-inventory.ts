@@ -258,13 +258,40 @@ export async function adjustVariantInventory(
     }
   }
 
-  await inventoryService.updateInventoryLevels([
-    {
-      inventory_item_id: inventoryItemId,
-      location_id: targetLocationId,
-      stocked_quantity: resultingStock,
-    },
-  ])
+  let finalBefore = currentStocked
+  let finalAfter = resultingStock
+
+  if (!hasQuantity && typeof inventoryService.adjustInventory === "function") {
+    const adjustedLevel = await inventoryService.adjustInventory(
+      inventoryItemId,
+      targetLocationId,
+      Number(delta)
+    )
+    if (adjustedLevel && adjustedLevel.stocked_quantity !== undefined) {
+      finalAfter = Number(adjustedLevel.stocked_quantity)
+      finalBefore = finalAfter - changeValue
+      if (finalAfter < 0) {
+        // Compensate if concurrent order reduced stock below zero before this adjustment
+        await inventoryService.adjustInventory(
+          inventoryItemId,
+          targetLocationId,
+          -Number(delta)
+        )
+        throw new MedusaError(
+          MedusaError.Types.CONFLICT,
+          `Stock adjustment would result in negative inventory (${finalAfter}).`
+        )
+      }
+    }
+  } else {
+    await inventoryService.updateInventoryLevels([
+      {
+        inventory_item_id: inventoryItemId,
+        location_id: targetLocationId,
+        stocked_quantity: resultingStock,
+      },
+    ])
+  }
 
   const resolvedActorId = actor_id || "admin"
   const txType = changeValue >= 0 ? "increase" : "decrease"
@@ -275,9 +302,9 @@ export async function adjustVariantInventory(
     product_id: resolvedProductId,
     variant_id: variant.id,
     location_id: targetLocationId,
-    quantity_before: currentStocked,
+    quantity_before: finalBefore,
     quantity_change: changeValue,
-    quantity_after: resultingStock,
+    quantity_after: finalAfter,
     type: txType,
     reason: normalizedReason,
     note:
@@ -292,10 +319,10 @@ export async function adjustVariantInventory(
     product_id: resolvedProductId,
     variant_id: variant.id,
     location_id: targetLocationId,
-    quantity_before: currentStocked,
+    quantity_before: finalBefore,
     quantity_change: changeValue,
-    quantity_after: resultingStock,
-    inventory_quantity: resultingStock,
+    quantity_after: finalAfter,
+    inventory_quantity: finalAfter,
     inventory_level_id: level?.id ?? null,
     transaction,
   }

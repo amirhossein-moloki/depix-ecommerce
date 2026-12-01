@@ -1,7 +1,10 @@
 import { calculateShippingOptionsPricesWorkflow } from "@medusajs/core-flows"
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { HttpTypes } from "@medusajs/framework/types"
-import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
+import {
+  ContainerRegistrationKeys,
+  MedusaError,
+} from "@medusajs/framework/utils"
 import { getActiveFreeShippingStatus } from "../../free-shipping"
 
 export const POST = async (
@@ -13,18 +16,10 @@ export const POST = async (
 ) => {
   const query = req.scope.resolve(ContainerRegistrationKeys.QUERY)
 
-  const { result } = await calculateShippingOptionsPricesWorkflow(
-    req.scope
-  ).run({
-    input: {
-      shipping_options: [{ id: req.params.id, data: req.validatedBody.data }],
-      cart_id: req.validatedBody.cart_id,
-    },
-  })
-
   const fields = Array.from(
     new Set([
       ...(req.queryConfig?.fields ?? []),
+      "metadata",
       "rules.attribute",
       "rules.value",
     ])
@@ -36,17 +31,49 @@ export const POST = async (
     filters: { id: req.params.id },
   })
 
-  const shippingOption = data[0]
+  const shippingOption = data?.[0]
+  if (!shippingOption) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      `Shipping Option with id: ${req.params.id} was not found`
+    )
+  }
+
+  const hasRuleValue = (attribute: string, expected: string) =>
+    Array.isArray(shippingOption.rules)
+      ? shippingOption.rules.some(
+          (r: any) =>
+            r?.attribute === attribute &&
+            (r?.value === expected || r?.values?.[0]?.value === expected)
+        )
+      : false
+
+  const isReturnOption = hasRuleValue("is_return", "true")
+  const isDisabledInStore = hasRuleValue("enabled_in_store", "false")
+
+  if (
+    shippingOption.metadata?.is_active === false ||
+    isDisabledInStore ||
+    isReturnOption
+  ) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "Shipping option is disabled or not available for storefront checkout."
+    )
+  }
+
+  const { result } = await calculateShippingOptionsPricesWorkflow(
+    req.scope
+  ).run({
+    input: {
+      shipping_options: [{ id: req.params.id, data: req.validatedBody.data }],
+      cart_id: req.validatedBody.cart_id,
+    },
+  })
+
   const priceData = result[0]
 
   let resolvedPrice: typeof priceData & { original_amount?: number } = priceData
-  const isReturnOption = Array.isArray(shippingOption?.rules)
-    ? shippingOption.rules.some(
-        (r: any) =>
-          r?.attribute === "is_return" &&
-          (r?.value === "true" || r?.values?.[0]?.value === "true")
-      )
-    : false
 
   if (
     !isReturnOption &&

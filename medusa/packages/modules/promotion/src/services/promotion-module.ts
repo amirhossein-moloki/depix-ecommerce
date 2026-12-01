@@ -372,7 +372,18 @@ export default class PromotionModuleService
 
     const campaignBudgetMap = new Map<string, UpdateCampaignBudgetDTO>()
     const promotionCodeUsageMap = new Map<string, boolean>()
-    const promotionUsageMap = new Map<string, { id: string; used: number }>()
+    const promotionUsageMap = new Map<
+      string,
+      { id: string; used: number; metadata?: Record<string, any> }
+    >()
+
+    const getEffectivePromotionLimit = (promotion: any): number | null => {
+      if (typeof promotion?.limit === "number") {
+        return promotion.limit
+      }
+      const metaLimit = Number(promotion?.metadata?.usage_limit)
+      return Number.isFinite(metaLimit) && metaLimit > 0 ? metaLimit : null
+    }
 
     let existingPromotions = await this.listActivePromotions_(
       { code: promotionCodes },
@@ -389,11 +400,8 @@ export default class PromotionModuleService
     // order to avoid deadlocks between concurrent multi-promotion registrations,
     // and the re-read uses `refresh: true` (rather than detaching the identity
     // map) so a surrounding transaction's pending state is preserved.
-    // Only promotions with a numeric usage limit have their `promotion` row
-    // updated below (see the `typeof promotion.limit === "number"` guard), so
-    // lock only those rows; budgets are locked separately just below.
     const lockPromotionIds = existingPromotions
-      .filter((promotion) => typeof promotion.limit === "number")
+      .filter((promotion) => getEffectivePromotionLimit(promotion) !== null)
       .map((promotion) => promotion.id)
     const lockBudgetIds = Array.from(
       new Set(
@@ -461,20 +469,42 @@ export default class PromotionModuleService
         continue
       }
 
-      if (typeof promotion.limit === "number") {
-        const newUsedValue = (promotion.used ?? 0) + 1
+      const effectiveLimit = getEffectivePromotionLimit(promotion)
+      if (effectiveLimit !== null) {
+        const promoMeta = (promotion as any).metadata
+        const currentUsed = Math.max(
+          Number(promotion.used ?? 0),
+          Number(promoMeta?.used_count ?? 0)
+        )
+        const newUsedValue = currentUsed + 1
 
-        if (newUsedValue > promotion.limit) {
+        if (newUsedValue > effectiveLimit) {
           throw new MedusaError(
             MedusaError.Types.NOT_ALLOWED,
             "Promotion usage exceeds the limit."
           )
         }
 
-        promotionUsageMap.set(promotion.id, {
+        const usageUpdate: {
+          id: string
+          used: number
+          metadata?: Record<string, any>
+        } = {
           id: promotion.id,
           used: newUsedValue,
-        })
+        }
+        if (
+          promoMeta &&
+          typeof promoMeta === "object" &&
+          (promoMeta.usage_limit !== undefined ||
+            promoMeta.used_count !== undefined)
+        ) {
+          usageUpdate.metadata = {
+            ...promoMeta,
+            used_count: newUsedValue,
+          }
+        }
+        promotionUsageMap.set(promotion.id, usageUpdate)
       }
 
       const campaignBudget = promotion.campaign?.budget
@@ -1007,13 +1037,21 @@ export default class PromotionModuleService
         ? ((applicationContext as any).items as Record<string, any>[])
         : null
 
+      let eligibleProductIdSet: Set<string> | null = null
+
       if (contextItems) {
         const toFiniteNumber = (val: any, fallback = 0): number => {
           if (val === undefined || val === null) {
             return fallback
           }
           const raw =
-            typeof val === "object" && "numeric" in val ? val.numeric : val
+            typeof val === "object"
+              ? "numeric" in val
+                ? val.numeric
+                : "value" in val
+                  ? val.value
+                  : val
+              : val
           const num = Number(raw)
           return Number.isFinite(num) ? num : fallback
         }
@@ -1069,6 +1107,7 @@ export default class PromotionModuleService
           if (!hasMatchingProduct) {
             continue
           }
+          eligibleProductIdSet = allowedSet
         }
       }
 
@@ -1086,11 +1125,29 @@ export default class PromotionModuleService
         continue
       }
 
+      const scopedItems =
+        eligibleProductIdSet &&
+        Array.isArray(applicationContext[ApplicationMethodTargetType.ITEMS])
+          ? applicationContext[ApplicationMethodTargetType.ITEMS]!.filter(
+              (item: any) => {
+                const productId =
+                  item?.product_id ??
+                  item?.variant?.product_id ??
+                  item?.product?.id ??
+                  undefined
+                return (
+                  typeof productId === "string" &&
+                  eligibleProductIdSet!.has(productId)
+                )
+              }
+            )
+          : applicationContext[ApplicationMethodTargetType.ITEMS]
+
       if (promotion.type === PromotionType.BUYGET) {
         const computedActionsForItems =
           ComputeActionUtils.getComputedActionsForBuyGet(
             promotion,
-            applicationContext[ApplicationMethodTargetType.ITEMS]!,
+            scopedItems!,
             methodIdPromoValueMap,
             eligibleBuyItemMap,
             eligibleTargetItemMap
@@ -1113,7 +1170,7 @@ export default class PromotionModuleService
           const computedActionsForItems =
             ComputeActionUtils.getComputedActionsForItems(
               promotion,
-              applicationContext[ApplicationMethodTargetType.ITEMS],
+              scopedItems,
               methodIdPromoValueMap,
               allocationOverride
             )

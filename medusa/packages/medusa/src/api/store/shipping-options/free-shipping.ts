@@ -5,6 +5,35 @@ import {
   Modules,
   remoteQueryObjectFromString,
 } from "@medusajs/framework/utils"
+import {
+  computeCartWeightAndValue,
+  fetchPostexQuoteIrr,
+  resolveOriginPostexCityCode,
+} from "../carts/[id]/shipping-methods/postex"
+
+const freeShippingRuleLocks = new Map<string, Promise<unknown>>()
+
+async function withFreeShippingRuleLock<T>(
+  ruleId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = freeShippingRuleLocks.get(ruleId) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = prev.then(() => gate, () => gate)
+  freeShippingRuleLocks.set(ruleId, tail)
+  try {
+    await prev.catch(() => undefined)
+    return await fn()
+  } finally {
+    release()
+    if (freeShippingRuleLocks.get(ruleId) === tail) {
+      freeShippingRuleLocks.delete(ruleId)
+    }
+  }
+}
 
 export interface FreeShippingStatus {
   has_active_rule: boolean
@@ -392,12 +421,57 @@ export async function recalculateCartShippingAndFreeShipping(
 
   let mutated = false
 
-  for (const sm of methods) {
-    const code = String(
-      sm?.data?.code ?? sm?.metadata?.code ?? sm?.shipping_option_id ?? ""
+  const dbOptionById = new Map<string, any>()
+  const optionIds = Array.from(
+    new Set(
+      methods
+        .map((m) => m?.shipping_option_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
     )
-      .trim()
-      .toLowerCase()
+  )
+  if (optionIds.length > 0) {
+    try {
+      const fulfillmentService = scope.resolve<any>(Modules.FULFILLMENT)
+      if (typeof fulfillmentService?.listShippingOptions === "function") {
+        const dbOpts = await fulfillmentService
+          .listShippingOptions({ id: optionIds })
+          .catch(() => [])
+        for (const opt of dbOpts ?? []) {
+          if (opt?.id) {
+            dbOptionById.set(String(opt.id), opt)
+          }
+        }
+      }
+    } catch {
+      // Fulfillment module may be omitted in minimal unit test scopes
+    }
+  }
+
+  const resolveTrustedOptionCode = (sm: any): string => {
+    const optId = String(sm?.shipping_option_id ?? "").trim()
+    const dbOpt = optId ? dbOptionById.get(optId) : undefined
+    if (dbOpt) {
+      const dbCode = String(
+        dbOpt?.data?.code ??
+          dbOpt?.metadata?.code ??
+          dbOpt?.type?.code ??
+          (String(dbOpt?.provider_id ?? "").toLowerCase().includes("postex")
+            ? "postex_post"
+            : "")
+      )
+        .trim()
+        .toLowerCase()
+      return dbCode || optId.toLowerCase()
+    }
+    const lowerId = optId.toLowerCase()
+    if (lowerId === "tabriz_courier" || lowerId === "postex_post") {
+      return lowerId
+    }
+    return lowerId
+  }
+
+  for (const sm of methods) {
+    const code = resolveTrustedOptionCode(sm)
 
     if (code === "tabriz_courier") {
       const hasAddressCity = Boolean(
@@ -431,13 +505,14 @@ export async function recalculateCartShippingAndFreeShipping(
     data: Record<string, unknown>
   }> = []
 
+  const { totalWeightGrams, totalValueIrr } = computeCartWeightAndValue(cart)
+  const cartCityCode = Number(
+    cart.shipping_address?.metadata?.city_code ?? cart.shipping_address?.city_code
+  )
+
   for (const sm of methods) {
     if (!sm?.id) continue
-    const code = String(
-      sm?.data?.code ?? sm?.metadata?.code ?? sm?.shipping_option_id ?? ""
-    )
-      .trim()
-      .toLowerCase()
+    const code = resolveTrustedOptionCode(sm)
 
     if (code === "tabriz_courier") {
       continue
@@ -447,13 +522,49 @@ export async function recalculateCartShippingAndFreeShipping(
     const smData = (sm.data ?? {}) as Record<string, unknown>
 
     if (code === "postex_post") {
-      const baseQuoted = Number(smData.quoted_amount_irr ?? currentAmount)
+      let baseQuoted = Number(smData.quoted_amount_irr ?? currentAmount)
       if (!Number.isFinite(baseQuoted) || baseQuoted < 0) {
         continue
       }
+
+      const prevCityCode = Number(smData.to_city_code ?? 0)
+      const targetCityCode =
+        Number.isFinite(cartCityCode) && cartCityCode > 0
+          ? cartCityCode
+          : prevCityCode
+      const hasTrackedInputs =
+        smData.quoted_weight_grams !== undefined ||
+        smData.quoted_value_irr !== undefined
+      const inputsChanged =
+        (hasTrackedInputs &&
+          (Number(smData.quoted_weight_grams) !== totalWeightGrams ||
+            Number(smData.quoted_value_irr) !== totalValueIrr)) ||
+        (targetCityCode > 0 &&
+          prevCityCode > 0 &&
+          targetCityCode !== prevCityCode)
+
+      let requoted = false
+      if (inputsChanged && targetCityCode > 0) {
+        const canFetch =
+          process.env.NODE_ENV !== "test" ||
+          Boolean(process.env.POSTEX_API_KEY) ||
+          typeof (globalThis.fetch as any)?.mock === "object"
+        if (canFetch) {
+          const fromCityCode = await resolveOriginPostexCityCode(scope)
+          baseQuoted = await fetchPostexQuoteIrr({
+            fromCityCode,
+            toCityCode: targetCityCode,
+            totalWeightGrams,
+            totalValueIrr,
+          })
+          requoted = true
+        }
+      }
+
       const nextAmount = isEligible ? 0 : Math.round(baseQuoted)
       const prevFreeFlag = Boolean(smData.is_free_shipping)
       if (
+        requoted ||
         currentAmount !== nextAmount ||
         prevFreeFlag !== isEligible ||
         (isEligible && smData.free_shipping_rule_id !== eligibleRuleId)
@@ -463,6 +574,9 @@ export async function recalculateCartShippingAndFreeShipping(
           amount: nextAmount,
           data: {
             ...smData,
+            ...(targetCityCode > 0 ? { to_city_code: targetCityCode } : {}),
+            quoted_weight_grams: totalWeightGrams,
+            quoted_value_irr: totalValueIrr,
             quoted_amount_irr: Math.round(baseQuoted),
             is_free_shipping: isEligible,
             free_shipping_rule_id: isEligible ? eligibleRuleId : null,
@@ -555,34 +669,58 @@ export async function incrementFreeShippingRuleUsage(
     return
   }
 
-  const order = await orderService?.retrieveOrder?.(orderId).catch(() => null)
-  if (order?.metadata?.free_shipping_usage_recorded) {
-    return
-  }
+  await withFreeShippingRuleLock(String(ruleId), async () => {
+    const order = await orderService?.retrieveOrder?.(orderId).catch(() => null)
+    if (order?.metadata?.free_shipping_usage_recorded) {
+      return
+    }
 
-  const rules = await promotionService
-    .listFreeShippingRules?.({ id: ruleId })
-    .catch(() => [])
-  const rule = Array.isArray(rules) ? rules[0] : null
-  if (!rule) {
-    return
-  }
+    const rules = await promotionService
+      .listFreeShippingRules?.({ id: ruleId })
+      .catch(() => [])
+    const rule = Array.isArray(rules) ? rules[0] : null
+    if (!rule) {
+      return
+    }
 
-  const nextUsedCount = Math.max(0, Number(rule.used_count ?? 0)) + 1
-  await promotionService.updateFreeShippingRules({
-    id: rule.id,
-    used_count: nextUsedCount,
+    const currentUsed = Math.max(
+      0,
+      Number(rule.used_count ?? rule.metadata?.used_count ?? 0)
+    )
+    const usageLimit = Number(
+      rule.usage_limit ?? rule.metadata?.usage_limit ?? 0
+    )
+    if (
+      Number.isFinite(usageLimit) &&
+      usageLimit > 0 &&
+      currentUsed >= usageLimit
+    ) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_ALLOWED,
+        "Free shipping rule usage limit has been reached."
+      )
+    }
+
+    const nextUsedCount = currentUsed + 1
+    await promotionService.updateFreeShippingRules({
+      id: rule.id,
+      used_count: nextUsedCount,
+      metadata: {
+        ...(rule.metadata ?? {}),
+        used_count: nextUsedCount,
+      },
+    })
+
+    if (order && typeof orderService?.updateOrders === "function") {
+      await orderService
+        .updateOrders(orderId, {
+          metadata: {
+            ...(order.metadata ?? {}),
+            free_shipping_usage_recorded: true,
+            free_shipping_rule_id: rule.id,
+          },
+        })
+        .catch(() => undefined)
+    }
   })
-
-  if (order && typeof orderService?.updateOrders === "function") {
-    await orderService
-      .updateOrders(orderId, {
-        metadata: {
-          ...(order.metadata ?? {}),
-          free_shipping_usage_recorded: true,
-          free_shipping_rule_id: rule.id,
-        },
-      })
-      .catch(() => undefined)
-  }
 }

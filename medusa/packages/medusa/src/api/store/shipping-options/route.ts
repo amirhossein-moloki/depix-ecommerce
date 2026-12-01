@@ -27,10 +27,10 @@ export const GET = async (
     const amount = Number(
       opt?.calculated_price?.calculated_amount ?? opt?.amount ?? 0
     )
-    const isFree = freeShipping.is_eligible || (freeShipping.has_active_rule && amount === 0)
+    const isFree = Boolean(freeShipping.is_eligible)
     return {
       ...opt,
-      amount: freeShipping.is_eligible ? 0 : amount,
+      amount: isFree ? 0 : amount,
       estimated_days: opt?.data?.estimated_days ?? opt?.metadata?.estimated_days ?? null,
       is_free: isFree,
     }

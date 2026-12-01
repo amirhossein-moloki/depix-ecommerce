@@ -3,7 +3,7 @@ import {
   MedusaResponse,
 } from "@medusajs/framework/http"
 import { MedusaError, Modules, ReturnStatus } from "@medusajs/framework/utils"
-import { formatReturnRequest } from "../../helpers"
+import { formatReturnRequest, withReturnLock } from "../../helpers"
 
 export const POST = async (
   req: AuthenticatedMedusaRequest,
@@ -17,48 +17,50 @@ export const POST = async (
     })
   }
 
-  const orderService = req.scope.resolve<any>(Modules.ORDER)
-  const ret = await orderService
-    .retrieveReturn(req.params.id, { relations: ["items", "order"] })
-    .catch(() => null)
+  return await withReturnLock(`return:${req.params.id}`, async () => {
+    const orderService = req.scope.resolve<any>(Modules.ORDER)
+    const ret = await orderService
+      .retrieveReturn(req.params.id, { relations: ["items", "order"] })
+      .catch(() => null)
 
-  if (!ret) {
-    throw new MedusaError(
-      MedusaError.Types.NOT_FOUND,
-      `Return request '${req.params.id}' not found.`
-    )
-  }
+    if (!ret) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_FOUND,
+        `Return request '${req.params.id}' not found.`
+      )
+    }
 
-  const formatted = formatReturnRequest(ret)
-  if (!formatted.customer_id || formatted.customer_id !== customerId) {
-    return res.status(403).json({
-      type: "forbidden",
-      message: "You do not have permission to cancel this return request.",
+    const formatted = formatReturnRequest(ret)
+    if (!formatted.customer_id || formatted.customer_id !== customerId) {
+      return res.status(403).json({
+        type: "forbidden",
+        message: "You do not have permission to cancel this return request.",
+      })
+    }
+
+    if (!["requested", "approved"].includes(formatted.status)) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        `Cannot cancel return request in status '${formatted.status}'.`
+      )
+    }
+
+    const updated = await orderService.updateReturns({
+      id: ret.id,
+      status: ReturnStatus.CANCELED,
+      canceled_at: new Date(),
+      metadata: {
+        ...(ret.metadata ?? {}),
+        rma_status: "canceled",
+      },
     })
-  }
 
-  if (!["requested", "approved"].includes(formatted.status)) {
-    throw new MedusaError(
-      MedusaError.Types.INVALID_DATA,
-      `Cannot cancel return request in status '${formatted.status}'.`
-    )
-  }
-
-  const updated = await orderService.updateReturns({
-    id: ret.id,
-    status: ReturnStatus.CANCELED,
-    canceled_at: new Date(),
-    metadata: {
-      ...(ret.metadata ?? {}),
-      rma_status: "canceled",
-    },
-  })
-
-  return res.json({
-    return_request: formatReturnRequest({
-      ...updated,
-      items: updated?.items ?? ret.items,
-      order: updated?.order ?? ret.order,
-    }),
+    return res.json({
+      return_request: formatReturnRequest({
+        ...updated,
+        items: updated?.items ?? ret.items,
+        order: updated?.order ?? ret.order,
+      }),
+    })
   })
 }

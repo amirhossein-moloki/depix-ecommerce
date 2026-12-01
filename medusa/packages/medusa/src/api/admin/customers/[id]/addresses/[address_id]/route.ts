@@ -9,6 +9,7 @@ import {
 
 import {
   ContainerRegistrationKeys,
+  MedusaError,
   remoteQueryObjectFromString,
 } from "@medusajs/framework/utils"
 import { AdminCreateCustomerAddressType } from "../../../validators"
@@ -65,6 +66,22 @@ export const DELETE = async (
   res: MedusaResponse<HttpTypes.AdminCustomerAddressDeleteResponse>
 ) => {
   const id = req.params.address_id
+  const remoteQuery = req.scope.resolve(ContainerRegistrationKeys.REMOTE_QUERY)
+  const existingQuery = remoteQueryObjectFromString({
+    entryPoint: "customer_address",
+    variables: {
+      filters: { id, customer_id: req.params.id },
+    },
+    fields: ["id"],
+  })
+  const [existingAddress] = await remoteQuery(existingQuery)
+  if (!existingAddress) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      `Address with id: ${id} was not found for customer: ${req.params.id}`
+    )
+  }
+
   const deleteAddress = deleteCustomerAddressesWorkflow(req.scope)
 
   await deleteAddress.run({

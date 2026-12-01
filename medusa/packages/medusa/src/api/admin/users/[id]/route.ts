@@ -84,7 +84,7 @@ export const POST = async (
 
   // Protect the last active super_admin from deactivation or demotion
   const existingRole =
-    (existingUser.metadata?.role as string | undefined) || "super_admin"
+    (existingUser.metadata?.role as string | undefined) || "unassigned"
   const isTargetSuperAdmin = existingRole === "super_admin"
   const willLoseSuperAdmin =
     is_active === false || (role !== undefined && role !== "super_admin")
@@ -96,7 +96,7 @@ export const POST = async (
         const allUsers = await userService.listUsers({})
         const otherActiveSuperAdmins = (allUsers ?? []).filter((u: any) => {
           if (u.id === req.params.id) return false
-          const r = (u.metadata?.role as string | undefined) || "super_admin"
+          const r = (u.metadata?.role as string | undefined) || "unassigned"
           const active = u.metadata?.is_active !== false
           return r === "super_admin" && active
         })
@@ -206,12 +206,12 @@ export const DELETE = async (
     ) {
       const targetUser = await userService.retrieveUser(id).catch(() => null)
       const targetRole =
-        (targetUser?.metadata?.role as string | undefined) || "super_admin"
+        (targetUser?.metadata?.role as string | undefined) || "unassigned"
       if (targetUser && targetRole === "super_admin") {
         const allUsers = await userService.listUsers({})
         const otherActiveSuperAdmins = (allUsers ?? []).filter((u: any) => {
           if (u.id === id) return false
-          const r = (u.metadata?.role as string | undefined) || "super_admin"
+          const r = (u.metadata?.role as string | undefined) || "unassigned"
           return r === "super_admin" && u.metadata?.is_active !== false
         })
         if (otherActiveSuperAdmins.length === 0) {

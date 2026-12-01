@@ -26,6 +26,12 @@ export const GET = async (
   }
 
   const filePath = attachment.storage_path
+  if (filePath && isPathWithinTicketAttachmentsDir(filePath) && !fs.existsSync(filePath)) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      `Attachment file for id ${attachmentId} was not found`
+    )
+  }
   if (filePath && fs.existsSync(filePath)) {
     if (!isPathWithinTicketAttachmentsDir(filePath)) {
       throw new MedusaError(

@@ -1,5 +1,9 @@
 import { addShippingMethodToCartWorkflow } from "@medusajs/core-flows"
-import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
+import {
+  AuthenticatedMedusaRequest,
+  MedusaRequest,
+  MedusaResponse,
+} from "@medusajs/framework/http"
 import { AdditionalData, HttpTypes } from "@medusajs/framework/types"
 import {
   ContainerRegistrationKeys,
@@ -7,7 +11,7 @@ import {
   Modules,
   remoteQueryObjectFromString,
 } from "@medusajs/framework/utils"
-import { refetchCart } from "../../helpers"
+import { assertCartObjectOwnership, refetchCart } from "../../helpers"
 import { defaultStoreCartFields } from "../../query-config"
 import {
   getActiveFreeShippingStatus,
@@ -22,16 +26,64 @@ import {
 
 type ShippingMethodKind = "postex_post" | "tabriz_courier" | "standard"
 
+const PROTECTED_SHIPPING_DATA_KEYS = new Set([
+  "code",
+  "quoted_amount_irr",
+  "original_amount",
+  "original_amount_irr",
+  "is_free_shipping",
+  "free_shipping_rule_id",
+  "shipping_payment_type",
+  "payment_type",
+  "shipping_note",
+  "provider",
+  "provider_id",
+  "amount",
+])
+
+function sanitizeClientShippingData(
+  incoming: unknown
+): Record<string, unknown> {
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+    return {}
+  }
+  const clean: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(
+    incoming as Record<string, unknown>
+  )) {
+    if (!PROTECTED_SHIPPING_DATA_KEYS.has(key)) {
+      clean[key] = value
+    }
+  }
+  return clean
+}
+
+function isDbOptionDisabledOrReturn(opt: any): boolean {
+  if (!opt) return false
+  if (opt?.metadata?.is_active === false) {
+    return true
+  }
+  const rules = Array.isArray(opt?.rules) ? opt.rules : []
+  return rules.some(
+    (r: any) =>
+      (r?.attribute === "enabled_in_store" &&
+        (r?.value === "false" || r?.values?.[0]?.value === "false")) ||
+      (r?.attribute === "is_return" &&
+        (r?.value === "true" || r?.values?.[0]?.value === "true"))
+  )
+}
+
 async function resolveShippingOptionKind(
   scope: MedusaRequest["scope"],
   optionId: string
-): Promise<{ kind: ShippingMethodKind; name?: string }> {
-  if (optionId === "postex_post") {
-    return { kind: "postex_post", name: "ارسال با پست (پستکس)" }
-  }
-  if (optionId === "tabriz_courier") {
-    return { kind: "tabriz_courier", name: "ارسال داخل شهر تبریز (اسنپ / پیک)" }
-  }
+): Promise<{
+  kind: ShippingMethodKind
+  name?: string
+  existsInDb: boolean
+}> {
+  let existsInDb = false
+  let resolvedName: string | undefined
+  let resolvedCode = ""
 
   try {
     const remoteQuery = scope.resolve<any>(ContainerRegistrationKeys.REMOTE_QUERY)
@@ -39,24 +91,55 @@ async function resolveShippingOptionKind(
       const queryObj = remoteQueryObjectFromString({
         entryPoint: "shipping_option",
         variables: { filters: { id: optionId } },
-        fields: ["id", "name", "provider_id", "data", "metadata"],
+        fields: [
+          "id",
+          "name",
+          "provider_id",
+          "data",
+          "metadata",
+          "rules.attribute",
+          "rules.value",
+        ],
       })
-      const [opt] = await remoteQuery(queryObj)
-      const code =
-        opt?.data?.code ?? opt?.metadata?.code ?? opt?.provider_id ?? ""
-      if (code === "postex_post" || opt?.id === "postex_post") {
-        return { kind: "postex_post", name: opt?.name }
+      const rows = await remoteQuery(queryObj)
+      const opt = Array.isArray(rows) ? rows[0] : rows?.rows?.[0]
+      if (opt && (!opt.id || opt.id === optionId)) {
+        existsInDb = true
+        if (isDbOptionDisabledOrReturn(opt)) {
+          throw new MedusaError(
+            MedusaError.Types.INVALID_DATA,
+            "روش ارسال انتخاب‌شده غیرفعال یا نامعتبر است."
+          )
+        }
+        resolvedName = opt?.name
+        resolvedCode = String(
+          opt?.data?.code ?? opt?.metadata?.code ?? opt?.provider_id ?? ""
+        )
       }
-      if (code === "tabriz_courier" || opt?.id === "tabriz_courier") {
-        return { kind: "tabriz_courier", name: opt?.name }
-      }
-      return { kind: "standard", name: opt?.name }
     }
-  } catch {
-    // Ignore lookup failure; treat as standard option
+  } catch (err) {
+    if (err instanceof MedusaError) {
+      throw err
+    }
+    // Ignore lookup failure when query layer is unavailable; treat as virtual/standard below
   }
 
-  return { kind: "standard" }
+  if (resolvedCode === "postex_post" || optionId === "postex_post") {
+    return {
+      kind: "postex_post",
+      name: resolvedName || "ارسال با پست (پستکس)",
+      existsInDb,
+    }
+  }
+  if (resolvedCode === "tabriz_courier" || optionId === "tabriz_courier") {
+    return {
+      kind: "tabriz_courier",
+      name: resolvedName || "ارسال داخل شهر تبریز (اسنپ / پیک)",
+      existsInDb,
+    }
+  }
+
+  return { kind: "standard", name: resolvedName, existsInDb }
 }
 
 export const POST = async (
@@ -84,22 +167,28 @@ export const POST = async (
     )
   }
 
+  assertCartObjectOwnership(
+    existingCart,
+    (req as AuthenticatedMedusaRequest).auth_context
+  )
+
   const preparedOptions: Array<{
     id: string
     data?: Record<string, unknown>
     kind: ShippingMethodKind
     name?: string
     dynamicAmountIrr?: number
+    existsInDb: boolean
   }> = []
 
   let cartMetadataPatch: Record<string, unknown> | null = null
 
   for (const option of normalizedOptions) {
-    const { kind, name } = await resolveShippingOptionKind(
+    const { kind, name, existsInDb } = await resolveShippingOptionKind(
       req.scope,
       option.option_id
     )
-    const rawData = (option.data ?? {}) as Record<string, unknown>
+    const rawData = sanitizeClientShippingData(option.data)
 
     if (kind === "postex_post") {
       const addressCityCode = Number(
@@ -175,6 +264,7 @@ export const POST = async (
         kind,
         name: name || "ارسال با پست (پستکس)",
         dynamicAmountIrr: finalAmountIrr,
+        existsInDb,
         data: {
           ...rawData,
           code: "postex_post",
@@ -224,6 +314,7 @@ export const POST = async (
         kind,
         name: name || "ارسال داخل شهر تبریز (اسنپ / پیک)",
         dynamicAmountIrr: 0,
+        existsInDb,
         data: {
           ...rawData,
           code: "tabriz_courier",
@@ -233,6 +324,7 @@ export const POST = async (
       })
     } else {
       if (
+        cartMetadataPatch !== null ||
         existingCart.metadata?.shipping_method_code === "tabriz_courier" ||
         existingCart.metadata?.shipping_method_code === "postex_post"
       ) {
@@ -247,7 +339,8 @@ export const POST = async (
         id: option.option_id,
         kind,
         name,
-        data: option.data,
+        existsInDb,
+        data: rawData,
       })
     }
   }
@@ -263,10 +356,14 @@ export const POST = async (
     })
     workflowSucceeded = true
   } catch (err) {
-    const hasCustomCodeOption = preparedOptions.some(
-      (o) => o.kind === "postex_post" || o.kind === "tabriz_courier"
-    )
-    if (!hasCustomCodeOption) {
+    const allVirtualCustomOptions =
+      preparedOptions.length > 0 &&
+      preparedOptions.every(
+        (o) =>
+          !o.existsInDb &&
+          (o.kind === "postex_post" || o.kind === "tabriz_courier")
+      )
+    if (!allVirtualCustomOptions) {
       throw err
     }
   }
@@ -351,7 +448,7 @@ export const POST = async (
               id: matched.id,
               amount: isFree ? 0 : originalAmount,
               data: {
-                ...(matched.data ?? opt.data ?? {}),
+                ...sanitizeClientShippingData(matched.data ?? opt.data),
                 original_amount_irr: originalAmount,
                 is_free_shipping: isFree,
                 free_shipping_rule_id: isFree ? eligibleRuleId : null,

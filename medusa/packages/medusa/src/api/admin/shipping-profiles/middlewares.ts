@@ -85,6 +85,12 @@ export const adminShippingProfilesMiddlewares: MiddlewareRoute[] = [
         retrieveTransformQueryConfig
       ),
     ],
+    policies: [
+      {
+        resource: Entities.shipping_profile,
+        operation: PolicyOperation.read,
+      },
+    ],
   },
   {
     method: ["DELETE"],

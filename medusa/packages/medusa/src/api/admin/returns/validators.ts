@@ -61,8 +61,8 @@ export const AdminInspectReturn = z.object({
 export type AdminInspectReturnType = z.infer<typeof AdminInspectReturn>
 
 export const AdminRefundReturn = z.object({
-  amount_irr: z.number().positive(),
-  reference_id: z.string().min(1),
+  amount_irr: z.number().int().positive(),
+  reference_id: z.string().trim().min(1).max(255),
   note: z.string().nullish(),
 })
 export type AdminRefundReturnType = z.infer<typeof AdminRefundReturn>
@@ -110,7 +110,7 @@ export type AdminPostReceiveReturnsReqSchemaType = z.infer<
 
 const ReceiveItemSchema = z.object({
   id: z.string(),
-  quantity: z.number().min(1),
+  quantity: z.number().int().min(1).max(10000),
   internal_note: z.string().optional(),
 })
 export const AdminPostReceiveReturnItemsReqSchema = z.object({
@@ -154,7 +154,7 @@ export const AdminPostReturnsRequestItemsReqSchema = z.object({
   items: z.array(
     z.object({
       id: z.string(),
-      quantity: z.number(),
+      quantity: z.number().int().min(1).max(10000),
       description: z.string().optional(),
       internal_note: z.string().optional(),
       reason_id: z.string().optional(),
@@ -171,7 +171,7 @@ export const AdminPostReturnsReceiveItemsReqSchema = z.object({
   items: z.array(
     z.object({
       id: z.string(),
-      quantity: z.number(),
+      quantity: z.number().int().min(1).max(10000),
       description: z.string().optional(),
       internal_note: z.string().optional(),
     })
@@ -183,7 +183,7 @@ export type AdminPostReturnsReceiveItemsReqSchemaType = z.infer<
 >
 
 export const AdminPostReturnsRequestItemsActionReqSchema = z.object({
-  quantity: z.number().optional(),
+  quantity: z.number().int().min(1).max(10000).optional(),
   internal_note: z.string().nullish().optional(),
   reason_id: z.string().nullish().optional(),
   metadata: z.record(z.string(), z.unknown()).nullish().optional(),
@@ -194,7 +194,7 @@ export type AdminPostReturnsRequestItemsActionReqSchemaType = z.infer<
 >
 
 export const AdminPostReturnsReceiveItemsActionReqSchema = z.object({
-  quantity: z.number().optional(),
+  quantity: z.number().int().min(1).max(10000).optional(),
   internal_note: z.string().nullish().optional(),
 })
 
@@ -203,7 +203,7 @@ export type AdminPostReturnsReceiveItemsActionReqSchemaType = z.infer<
 >
 
 export const AdminPostReturnsDismissItemsActionReqSchema = z.object({
-  quantity: z.number().optional(),
+  quantity: z.number().int().min(1).max(10000).optional(),
   internal_note: z.string().nullish().optional(),
 })
 

@@ -1,6 +1,18 @@
 import { defineConfig } from "@medusajs/framework/utils"
 
-const redisUrl = process.env.REDIS_URL
+const redisUrl = process.env.REDIS_URL || process.env.MEDUSA_REDIS_URL
+
+if (
+  process.env.NODE_ENV === "production" &&
+  (!process.env.JWT_SECRET ||
+    process.env.JWT_SECRET === "supersecret" ||
+    !process.env.COOKIE_SECRET ||
+    process.env.COOKIE_SECRET === "supersecret")
+) {
+  console.error(
+    "[SECURITY CRITICAL] JWT_SECRET or COOKIE_SECRET is using an insecure default in production."
+  )
+}
 
 module.exports = defineConfig({
   projectConfig: {

@@ -83,8 +83,7 @@ export function refineIranianAddressPartial<T extends z.ZodTypeAny>(schema: T) {
     }
     if (
       data.postal_code !== undefined &&
-      data.postal_code !== null &&
-      !/^\d{10}$/.test(String(data.postal_code))
+      (data.postal_code === null || !/^\d{10}$/.test(String(data.postal_code)))
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -94,8 +93,8 @@ export function refineIranianAddressPartial<T extends z.ZodTypeAny>(schema: T) {
     }
     if (
       data.phone !== undefined &&
-      data.phone !== null &&
-      !/^(\+98|0)?9\d{9}$/.test(String(data.phone).replace(/\s+/g, ""))
+      (data.phone === null ||
+        !/^(\+98|0)?9\d{9}$/.test(String(data.phone).replace(/\s+/g, "")))
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -140,13 +139,22 @@ export const AddressPayloadInner = z
 export const AddressPayload = refineIranianAddress(AddressPayloadInner)
 
 /**
- * Validates that a string is either empty, the placeholder "#", or a URL using
- * the http: or https: scheme. Rejects dangerous schemes such as javascript:,
- * data:, and vbscript: that can lead to stored XSS when rendered in an href.
+ * Validates that a string is empty, a safe relative `/uploads/...` path, or a
+ * URL using the http: or https: scheme. Rejects `#` and dangerous schemes such
+ * as javascript:, data:, and vbscript:.
  */
 export const safeHttpUrl = z.string().refine(
   (value) => {
-    if (value === "" || value === "#") {
+    if (value === "") {
+      return true
+    }
+    if (
+      value.startsWith("/uploads/") &&
+      !value.startsWith("//") &&
+      !value.includes("..") &&
+      !value.includes("\\") &&
+      !/[\r\n\0\s<>"]/.test(value)
+    ) {
       return true
     }
     try {
@@ -156,7 +164,7 @@ export const safeHttpUrl = z.string().refine(
       return false
     }
   },
-  { message: "URL must use http: or https: scheme" }
+  { message: "URL must use http:, https:, or safe /uploads/ path" }
 )
 
 export const BigNumberInput = z.union([

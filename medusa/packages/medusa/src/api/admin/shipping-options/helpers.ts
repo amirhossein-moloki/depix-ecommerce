@@ -163,14 +163,26 @@ export async function resolveDefaultShippingOptionRefs(
     cleanPayload.metadata = mergedMeta
   }
 
-  // Convert prices from IRT -> IRR if price_unit === "irt", or synthesize from amount_irr
+  // Convert prices from IRT -> IRR if price_unit === "irt" or currency_code === "irt", or synthesize from amount_irr
   if (Array.isArray(rest.prices)) {
-    cleanPayload.prices = rest.prices.map((p: any) => ({
-      ...p,
-      ...(p?.amount !== undefined
-        ? { amount: normalizeAdminShippingAmountToIrr(p.amount, priceUnit) }
-        : {}),
-    }))
+    cleanPayload.prices = rest.prices.map((p: any) => {
+      const rawCurrency =
+        typeof p?.currency_code === "string"
+          ? p.currency_code.trim().toLowerCase()
+          : undefined
+      const isIrtCurrency = rawCurrency === "irt"
+      const normalizedCurrency = isIrtCurrency ? "irr" : rawCurrency
+      const effectiveUnit: "irr" | "irt" = isIrtCurrency ? "irt" : priceUnit
+      return {
+        ...p,
+        ...(normalizedCurrency !== undefined
+          ? { currency_code: normalizedCurrency }
+          : {}),
+        ...(p?.amount !== undefined
+          ? { amount: normalizeAdminShippingAmountToIrr(p.amount, effectiveUnit) }
+          : {}),
+      }
+    })
   } else if (amount_irr !== undefined) {
     cleanPayload.prices = [
       {

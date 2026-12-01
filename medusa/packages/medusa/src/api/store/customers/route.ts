@@ -24,7 +24,16 @@ export const POST = async (
   }
 
   const createCustomers = createCustomerAccountWorkflow(req.scope)
-  const customerData = req.validatedBody
+  const customerData: any = { ...(req.validatedBody || {}) }
+  if (customerData.metadata && typeof customerData.metadata === "object") {
+    const cleanMetadata: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(customerData.metadata)) {
+      if (k !== "is_blocked" && !k.startsWith("blocked_")) {
+        cleanMetadata[k] = v
+      }
+    }
+    customerData.metadata = cleanMetadata
+  }
 
   const { result } = await createCustomers.run({
     input: { customerData, authIdentityId: req.auth_context.auth_identity_id },
