@@ -18,9 +18,11 @@ import {
   isTabrizShippingAddress,
 } from "../../../shipping-options/free-shipping"
 import {
-  computeCartWeightAndValue,
-  fetchPostexQuoteIrr,
+  fetchPostexQuoteDetails,
+  parsePositiveInt,
+  resolveCartParcelProperties,
   resolveOriginPostexCityCode,
+  resolvePostexLogger,
   TABRIZ_COURIER_NOTE,
 } from "./postex"
 
@@ -29,6 +31,9 @@ type ShippingMethodKind = "postex_post" | "tabriz_courier" | "standard"
 const PROTECTED_SHIPPING_DATA_KEYS = new Set([
   "code",
   "quoted_amount_irr",
+  "quoted_weight_grams",
+  "quoted_value_irr",
+  "quoted_dimensions_cm",
   "original_amount",
   "original_amount_irr",
   "is_free_shipping",
@@ -224,24 +229,34 @@ export const POST = async (
         )
       }
 
-      const { totalWeightGrams, totalValueIrr } =
-        computeCartWeightAndValue(existingCart)
+      const parcel = await resolveCartParcelProperties(req.scope, existingCart)
       const fromCityCode = await resolveOriginPostexCityCode(req.scope)
+      const logger = resolvePostexLogger(req.scope)
+      const clientBoxSizeId = parsePositiveInt(
+        rawData.box_size_id ?? rawData.box_type_id
+      )
 
-      const quotedAmountIrr = await fetchPostexQuoteIrr({
+      const quote = await fetchPostexQuoteDetails({
         fromCityCode,
         toCityCode,
-        totalWeightGrams,
-        totalValueIrr,
+        totalWeightGrams: parcel.totalWeightGrams,
+        totalValueIrr: parcel.totalValueIrr,
+        lengthCm: parcel.lengthCm,
+        widthCm: parcel.widthCm,
+        heightCm: parcel.heightCm,
         courierCode:
           typeof rawData.courier_code === "string"
             ? rawData.courier_code
             : undefined,
-        boxSizeId:
-          rawData.box_size_id !== undefined
-            ? Number(rawData.box_size_id)
+        serviceType:
+          typeof rawData.service_type === "string"
+            ? rawData.service_type
             : undefined,
+        boxSizeId: clientBoxSizeId,
+        customParcelId: cartId,
+        logger,
       })
+      const quotedAmountIrr = quote.priceIrr
 
       const freeShippingStatus = await getActiveFreeShippingStatus(
         req.scope,
@@ -269,6 +284,10 @@ export const POST = async (
           ...rawData,
           code: "postex_post",
           to_city_code: toCityCode,
+          box_type_id: quote.boxTypeId,
+          quoted_weight_grams: parcel.totalWeightGrams,
+          quoted_value_irr: parcel.totalValueIrr,
+          quoted_dimensions_cm: `${parcel.lengthCm}x${parcel.widthCm}x${parcel.heightCm}`,
           quoted_amount_irr: quotedAmountIrr,
           is_free_shipping: isFreeShipping,
           free_shipping_rule_id: isFreeShipping ? eligibleRuleId : null,

@@ -4190,9 +4190,15 @@ paths:
                     courier_code:
                       type: string
                       description: Optional Postex courier code (defaults to `IR_POST`).
+                    service_type:
+                      type: string
+                      description: Optional Postex courier service type (defaults to `EXPRESS` for `IR_POST`, automatically falling back without `service_type` if Postex returns 4xx).
                     box_size_id:
                       type: integer
-                      description: Optional Postex box size identifier.
+                      description: Optional Postex box size identifier mapped to `parcel_properties.box_type_id`. When omitted, the backend selects the smallest fitting box from Postex `/api/v1/common/boxes`.
+                    box_type_id:
+                      type: integer
+                      description: Optional alias for `box_size_id` mapped to Postex `parcel_properties.box_type_id`.
                   additionalProperties: true
       responses:
         '200':

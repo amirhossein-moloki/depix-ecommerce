@@ -7,8 +7,11 @@ import {
 } from "@medusajs/framework/utils"
 import {
   computeCartWeightAndValue,
-  fetchPostexQuoteIrr,
+  fetchPostexQuoteDetails,
+  parsePositiveInt,
+  resolveCartParcelProperties,
   resolveOriginPostexCityCode,
+  resolvePostexLogger,
 } from "../carts/[id]/shipping-methods/postex"
 
 const freeShippingRuleLocks = new Map<string, Promise<unknown>>()
@@ -505,7 +508,15 @@ export async function recalculateCartShippingAndFreeShipping(
     data: Record<string, unknown>
   }> = []
 
-  const { totalWeightGrams, totalValueIrr } = computeCartWeightAndValue(cart)
+  const hasPostexMethod = methods.some(
+    (sm) => sm?.id && resolveTrustedOptionCode(sm) === "postex_post"
+  )
+  const parcel = hasPostexMethod
+    ? await resolveCartParcelProperties(scope, cart)
+    : computeCartWeightAndValue(cart)
+  const { totalWeightGrams, totalValueIrr, lengthCm, widthCm, heightCm } = parcel
+  const dimsKey = `${lengthCm}x${widthCm}x${heightCm}`
+  const postexLogger = hasPostexMethod ? resolvePostexLogger(scope) : undefined
   const cartCityCode = Number(
     cart.shipping_address?.metadata?.city_code ?? cart.shipping_address?.city_code
   )
@@ -532,18 +543,26 @@ export async function recalculateCartShippingAndFreeShipping(
         Number.isFinite(cartCityCode) && cartCityCode > 0
           ? cartCityCode
           : prevCityCode
-      const hasTrackedInputs =
-        smData.quoted_weight_grams !== undefined ||
-        smData.quoted_value_irr !== undefined
-      const inputsChanged =
-        (hasTrackedInputs &&
-          (Number(smData.quoted_weight_grams) !== totalWeightGrams ||
-            Number(smData.quoted_value_irr) !== totalValueIrr)) ||
-        (targetCityCode > 0 &&
-          prevCityCode > 0 &&
-          targetCityCode !== prevCityCode)
+      const weightChanged =
+        smData.quoted_weight_grams !== undefined &&
+        Number(smData.quoted_weight_grams) !== totalWeightGrams
+      const valueChanged =
+        smData.quoted_value_irr !== undefined &&
+        Number(smData.quoted_value_irr) !== totalValueIrr
+      const dimsChanged =
+        smData.quoted_dimensions_cm !== undefined &&
+        String(smData.quoted_dimensions_cm) !== dimsKey
+      const parcelChanged = weightChanged || valueChanged || dimsChanged
+      const cityChanged =
+        targetCityCode > 0 &&
+        prevCityCode > 0 &&
+        targetCityCode !== prevCityCode
+      const inputsChanged = parcelChanged || cityChanged
 
       let requoted = false
+      let resolvedBoxTypeId = parsePositiveInt(
+        smData.box_type_id ?? smData.box_size_id
+      )
       if (inputsChanged && targetCityCode > 0) {
         const canFetch =
           process.env.NODE_ENV !== "test" ||
@@ -551,12 +570,28 @@ export async function recalculateCartShippingAndFreeShipping(
           typeof (globalThis.fetch as any)?.mock === "object"
         if (canFetch) {
           const fromCityCode = await resolveOriginPostexCityCode(scope)
-          baseQuoted = await fetchPostexQuoteIrr({
+          const quote = await fetchPostexQuoteDetails({
             fromCityCode,
             toCityCode: targetCityCode,
             totalWeightGrams,
             totalValueIrr,
+            lengthCm,
+            widthCm,
+            heightCm,
+            courierCode:
+              typeof smData.courier_code === "string"
+                ? smData.courier_code
+                : undefined,
+            serviceType:
+              typeof smData.service_type === "string"
+                ? smData.service_type
+                : undefined,
+            boxSizeId: parcelChanged ? undefined : resolvedBoxTypeId,
+            customParcelId: cartId,
+            logger: postexLogger,
           })
+          baseQuoted = quote.priceIrr
+          resolvedBoxTypeId = quote.boxTypeId
           requoted = true
         }
       }
@@ -575,8 +610,12 @@ export async function recalculateCartShippingAndFreeShipping(
           data: {
             ...smData,
             ...(targetCityCode > 0 ? { to_city_code: targetCityCode } : {}),
+            ...(resolvedBoxTypeId !== undefined
+              ? { box_type_id: resolvedBoxTypeId }
+              : {}),
             quoted_weight_grams: totalWeightGrams,
             quoted_value_irr: totalValueIrr,
+            quoted_dimensions_cm: dimsKey,
             quoted_amount_irr: Math.round(baseQuoted),
             is_free_shipping: isEligible,
             free_shipping_rule_id: isEligible ? eligibleRuleId : null,
