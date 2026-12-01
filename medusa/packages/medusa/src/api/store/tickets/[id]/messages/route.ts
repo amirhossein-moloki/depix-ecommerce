@@ -1,7 +1,10 @@
 import { addTicketMessageWorkflow } from "@medusajs/core-flows"
 import { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
-import { formatTicketMessage } from "../../../../admin/tickets/helpers"
+import {
+  formatTicketMessage,
+  resolveStagedAttachments,
+} from "../../../../admin/tickets/helpers"
 
 export const GET = async (
   req: AuthenticatedMedusaRequest,
@@ -47,7 +50,7 @@ export const GET = async (
   )
 
   res.json({
-    messages: (messages ?? []).map(formatTicketMessage),
+    messages: (messages ?? []).map((m: any) => formatTicketMessage(m, "store")),
     count,
     offset,
     limit,
@@ -68,7 +71,37 @@ export const POST = async (
 
   const ticketId = req.params.id
   const body = req.body as any
-  const { message, attachments } = body || {}
+  const { message, attachments, attachment_ids } = body || {}
+
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      if (att && typeof att === "object" && "storage_path" in att) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "Direct storage_path in attachments is not allowed. Upload files via /store/support/attachments and pass attachment_ids."
+        )
+      }
+    }
+  }
+
+  const normalizedAttachmentIds: string[] = [
+    ...(Array.isArray(attachment_ids) ? attachment_ids : []),
+    ...(Array.isArray(attachments)
+      ? attachments
+          .map((a: any) =>
+            typeof a === "string" ? a : a?.attachment_id ?? a?.id
+          )
+          .filter(Boolean)
+      : []),
+  ]
+
+  const resolvedAttachments =
+    normalizedAttachmentIds.length > 0
+      ? resolveStagedAttachments(normalizedAttachmentIds, {
+          ownerId: customerId,
+          ownerType: "customer",
+        })
+      : []
 
   const { result: ticketMessage } = await addTicketMessageWorkflow(
     req.scope
@@ -79,9 +112,11 @@ export const POST = async (
       sender_type: "customer",
       message,
       is_internal_note: false,
-      attachments: attachments || [],
+      attachments: resolvedAttachments,
     },
   })
 
-  res.status(201).json({ message: ticketMessage })
+  res.status(201).json({
+    message: formatTicketMessage(ticketMessage, "store"),
+  })
 }

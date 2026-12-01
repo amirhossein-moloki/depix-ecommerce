@@ -8,7 +8,7 @@ import {
   AuthenticatedMedusaRequest,
   MedusaResponse,
 } from "@medusajs/framework/http"
-import { refetchCart } from "./helpers"
+import { refetchCart, sanitizeClientCartMetadata } from "./helpers"
 
 export const POST = async (
   req: AuthenticatedMedusaRequest<
@@ -17,8 +17,13 @@ export const POST = async (
   >,
   res: MedusaResponse<HttpTypes.StoreCartResponse>
 ) => {
+  const { metadata, ...restBody } = req.validatedBody as any
+  const sanitizedMetadata = sanitizeClientCartMetadata(metadata)
   const workflowInput = {
-    ...req.validatedBody,
+    ...restBody,
+    ...(sanitizedMetadata !== undefined
+      ? { metadata: sanitizedMetadata }
+      : {}),
     customer_id: req.auth_context?.actor_id,
   }
 

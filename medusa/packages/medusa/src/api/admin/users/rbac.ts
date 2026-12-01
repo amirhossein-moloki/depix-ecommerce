@@ -11,6 +11,7 @@ export const ADMIN_ROLES = [
   "orders",
   "inventory",
   "support",
+  "blog",
 ] as const
 
 export type AdminRole = (typeof ADMIN_ROLES)[number]
@@ -20,6 +21,14 @@ export const ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
   admin: [
     "products:*",
     "orders:*",
+    "returns:*",
+    "return-reasons:*",
+    "shipping:*",
+    "shipping-options:*",
+    "shipping-profiles:*",
+    "fulfillment-sets:*",
+    "stock-locations:*",
+    "fulfillments:*",
     "inventory:*",
     "customers:*",
     "promotions:*",
@@ -42,6 +51,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
     "orders:*",
     "draft-orders:*",
     "returns:*",
+    "return-reasons:read",
     "claims:*",
     "exchanges:*",
     "invoices:*",
@@ -52,6 +62,8 @@ export const ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
     "products:*",
     "inventory:*",
     "stock-locations:*",
+    "shipping-options:*",
+    "shipping-profiles:*",
     "categories:*",
     "brands:*",
     "media:*",
@@ -67,6 +79,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, string[]> = {
     "orders:read",
     "customers:read",
   ],
+  blog: ["blog:*", "media:*"],
 }
 
 export const getPermissionsForRole = (
@@ -77,8 +90,12 @@ export const getPermissionsForRole = (
     return customPermissions.map(String)
   }
 
-  const normalizedRole = (role || "super_admin") as AdminRole
-  return ROLE_PERMISSIONS[normalizedRole] ?? ROLE_PERMISSIONS.admin
+  const normalizedRole = role ? String(role).trim() : "super_admin"
+  if (!Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, normalizedRole)) {
+    // Fail closed for unrecognized role names
+    return []
+  }
+  return ROLE_PERMISSIONS[normalizedRole as AdminRole]
 }
 
 export const formatAdminUser = (user: any) => {
@@ -110,10 +127,14 @@ const ROUTE_RESOURCE_MAP: Array<[RegExp, string]> = [
   [/^\/admin\/orders(\/|$)/, "orders"],
   [/^\/admin\/draft-orders(\/|$)/, "draft-orders"],
   [/^\/admin\/returns(\/|$)/, "returns"],
+  [/^\/admin\/return-reasons(\/|$)/, "return-reasons"],
   [/^\/admin\/claims(\/|$)/, "claims"],
   [/^\/admin\/exchanges(\/|$)/, "exchanges"],
   [/^\/admin\/invoices(\/|$)/, "invoices"],
   [/^\/admin\/fulfillments(\/|$)/, "fulfillments"],
+  [/^\/admin\/fulfillment-sets(\/|$)/, "fulfillment-sets"],
+  [/^\/admin\/shipping-options(\/|$)/, "shipping-options"],
+  [/^\/admin\/shipping-profiles(\/|$)/, "shipping-profiles"],
   [/^\/admin\/products(\/|$)/, "products"],
   [/^\/admin\/product-/, "products"],
   [/^\/admin\/inventory(\/|$)/, "inventory"],
@@ -124,6 +145,7 @@ const ROUTE_RESOURCE_MAP: Array<[RegExp, string]> = [
   [/^\/admin\/media(\/|$)/, "media"],
   [/^\/admin\/size-guides(\/|$)/, "size-guides"],
   [/^\/admin\/banners(\/|$)/, "banners"],
+  [/^\/admin\/blog(\/|$)/, "blog"],
   [/^\/admin\/collections(\/|$)/, "collections"],
   [/^\/admin\/price-alerts(\/|$)/, "price-alerts"],
   [/^\/admin\/stock-alerts(\/|$)/, "stock-alerts"],
@@ -160,7 +182,16 @@ export const hasPermission = (
   if (permissions.includes("*")) {
     return true
   }
-  const [resource] = required.split(":")
+  const [resource, action] = required.split(":")
+  if (
+    (resource === "shipping-options" ||
+      resource === "shipping-profiles" ||
+      resource === "fulfillment-sets") &&
+    (permissions.includes("shipping:*") ||
+      (action && permissions.includes(`shipping:${action}`)))
+  ) {
+    return true
+  }
   return (
     permissions.includes(required) || permissions.includes(`${resource}:*`)
   )
@@ -189,40 +220,56 @@ export const enforceAdminRbac = async (
     return next()
   }
 
+  let userService: any = null
   try {
-    const userService = req.scope.resolve<any>(Modules.USER)
-    if (!userService?.retrieveUser) {
-      return next()
-    }
-
-    const user = await userService
-      .retrieveUser(authContext.actor_id)
-      .catch(() => null)
-    if (!user) {
-      return next()
-    }
-
-    const formatted = formatAdminUser(user)
-    if (!formatted.is_active) {
-      return res.status(403).json({
-        type: "forbidden",
-        message: "Admin account is deactivated.",
-      })
-    }
-
-    if (path === "/admin/users/me") {
-      return next()
-    }
-
-    const required = resolveRequiredPermission(path, req.method)
-    if (required && !hasPermission(formatted.permissions, required)) {
-      return res.status(403).json({
-        type: "forbidden",
-        message: `Insufficient permissions: '${required}' required.`,
-      })
-    }
+    userService = req.scope.resolve<any>(Modules.USER)
   } catch {
-    // Allow request to proceed if user service is unavailable in minimal test setups
+    // Allow request to proceed if user service is unavailable in minimal unit test setups
+    return next()
+  }
+
+  if (!userService?.retrieveUser) {
+    return next()
+  }
+
+  const user = await userService
+    .retrieveUser(authContext.actor_id)
+    .catch(() => null)
+  if (!user) {
+    return res.status(403).json({
+      type: "forbidden",
+      message: "Admin account not found.",
+    })
+  }
+
+  const formatted = formatAdminUser(user)
+  if (!formatted.is_active) {
+    return res.status(403).json({
+      type: "forbidden",
+      message: "Admin account is deactivated.",
+    })
+  }
+
+  if (/^\/admin\/users\/me\/?$/.test(path)) {
+    return next()
+  }
+
+  const required = resolveRequiredPermission(path, req.method)
+  if (required === null) {
+    if (!hasPermission(formatted.permissions, "*")) {
+      return res.status(403).json({
+        type: "forbidden",
+        message: "Insufficient permissions to access this admin resource.",
+      })
+    }
+    return next()
+  }
+
+  if (!hasPermission(formatted.permissions, required)) {
+    return res.status(403).json({
+      type: "forbidden",
+      message: `Insufficient permissions: '${required}' required.`,
+    })
   }
 
   return next()

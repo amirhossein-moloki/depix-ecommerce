@@ -8,10 +8,11 @@ import {
   MedusaResponse,
 } from "@medusajs/framework/http"
 import { HttpTypes } from "@medusajs/framework/types"
+import { formatReturnRequest } from "../../../store/returns/helpers"
 
 export const GET = async (
   req: AuthenticatedMedusaRequest<HttpTypes.SelectParams>,
-  res: MedusaResponse<HttpTypes.AdminReturnResponse>
+  res: MedusaResponse<HttpTypes.AdminReturnResponse & { return_request?: any }>
 ) => {
   const { id } = req.params
 
@@ -32,8 +33,10 @@ export const GET = async (
     throwIfKeyNotFound: true,
   })
 
+  const formatted = formatReturnRequest(orderReturn)
   res.json({
-    return: orderReturn,
+    return: formatted,
+    return_request: formatted,
   })
 }
 

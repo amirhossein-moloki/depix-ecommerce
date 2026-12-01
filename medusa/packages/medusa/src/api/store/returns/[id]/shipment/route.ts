@@ -31,7 +31,7 @@ export const POST = async (
   }
 
   const formatted = formatReturnRequest(ret)
-  if (formatted.customer_id && formatted.customer_id !== customerId) {
+  if (!formatted.customer_id || formatted.customer_id !== customerId) {
     return res.status(403).json({
       type: "forbidden",
       message: "You do not have permission to update this return request.",
@@ -59,5 +59,11 @@ export const POST = async (
     },
   })
 
-  return res.json({ return_request: formatReturnRequest(updated) })
+  return res.json({
+    return_request: formatReturnRequest({
+      ...updated,
+      items: updated?.items ?? ret.items,
+      order: updated?.order ?? ret.order,
+    }),
+  })
 }

@@ -16,6 +16,7 @@ export const defaultAdminCustomerFields = [
   "created_at",
   "updated_at",
   "deleted_at",
+  "*addresses",
 ]
 
 export const retrieveTransformQueryConfig = {

@@ -11,7 +11,9 @@ import {
   attachAuthenticatedCustomerToCart,
   reconcileStaleCartPromotions,
   refetchCart,
+  sanitizeClientCartMetadata,
 } from "../helpers"
+import { recalculateCartShippingAndFreeShipping } from "../../shipping-options/free-shipping"
 
 export const GET = async (
   req: MedusaRequest<HttpTypes.StoreGetCartsCart>,
@@ -52,12 +54,30 @@ export const POST = async (
   }
 
   const we = req.scope.resolve(Modules.WORKFLOW_ENGINE)
-  const { phone, ...rest } = req.validatedBody
+  const cartService = (() => {
+    try {
+      return req.scope.resolve<any>(Modules.CART)
+    } catch {
+      return null
+    }
+  })()
+  const existingCart = await cartService
+    ?.retrieveCart?.(req.params.id)
+    .catch(() => null)
+
+  const { phone, metadata, ...rest } = req.validatedBody as any
   const inputBody: Record<string, any> = { ...rest }
+
+  if (metadata !== undefined) {
+    inputBody.metadata = sanitizeClientCartMetadata(
+      metadata,
+      existingCart?.metadata ?? null
+    )
+  }
 
   if (phone !== undefined) {
     inputBody.metadata = {
-      ...(inputBody.metadata ?? {}),
+      ...(inputBody.metadata ?? existingCart?.metadata ?? {}),
       phone,
     }
     if (inputBody.shipping_address && !inputBody.shipping_address.phone) {
@@ -75,6 +95,12 @@ export const POST = async (
       additional_data: req.validatedBody.additional_data,
     },
   })
+
+  if (rest.shipping_address !== undefined) {
+    await recalculateCartShippingAndFreeShipping(req.scope, req.params.id).catch(
+      () => false
+    )
+  }
 
   const cart = await refetchCart(
     req.params.id,

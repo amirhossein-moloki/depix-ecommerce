@@ -1,8 +1,10 @@
 import {
+  authenticate,
   MiddlewareRoute,
   validateAndTransformBody,
 } from "@medusajs/framework/http"
 import { z } from "@medusajs/framework/zod"
+import { rejectBlockedCustomer } from "../../utils/reject-blocked-customer"
 
 export const StoreInitiatePaymentBody = z.object({
   cart_id: z.string().min(1),
@@ -42,5 +44,13 @@ export const storePaymentRoutesMiddlewares: MiddlewareRoute[] = [
     method: ["POST"],
     matcher: "/store/carts/:id/payment-sessions",
     middlewares: [validateAndTransformBody(StoreCartPaymentSessionBody)],
+  },
+  {
+    method: ["GET"],
+    matcher: "/store/payments/:id/inquiry",
+    middlewares: [
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
+    ],
   },
 ]

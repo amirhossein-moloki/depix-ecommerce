@@ -30,7 +30,7 @@ export const GET = async (
   }
 
   const formatted = formatReturnRequest(ret)
-  if (formatted.customer_id && formatted.customer_id !== customerId) {
+  if (!formatted.customer_id || formatted.customer_id !== customerId) {
     return res.status(403).json({
       type: "forbidden",
       message: "You do not have access to this return request.",

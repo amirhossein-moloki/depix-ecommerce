@@ -23,6 +23,7 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
       customer_id: "cust_1",
       version: 1,
       created_at: new Date(),
+      items: [{ id: "item_1", quantity: 2 }],
       fulfillments: [{ delivered_at: new Date() }],
     }
     const createdReturn = {
@@ -159,7 +160,7 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
   })
 
   it("handles admin approve, reject, receive, inspect (restoring inventory), and refund", async () => {
-    const baseReturn = {
+    let baseReturn: any = {
       id: "return_2",
       order_id: "order_2",
       location_id: "sloc_1",
@@ -172,14 +173,15 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
     }
 
     const orderService = {
-      retrieveReturn: jest.fn().mockResolvedValue(baseReturn),
-      updateReturns: jest.fn().mockImplementation((data: any) =>
-        Promise.resolve({
+      retrieveReturn: jest.fn().mockImplementation(() => Promise.resolve(baseReturn)),
+      updateReturns: jest.fn().mockImplementation((data: any) => {
+        baseReturn = {
           ...baseReturn,
           ...data,
           metadata: { ...baseReturn.metadata, ...data.metadata },
-        })
-      ),
+        }
+        return Promise.resolve(baseReturn)
+      }),
     }
     const inventoryService = {
       adjustInventory: jest.fn().mockResolvedValue({}),
@@ -215,6 +217,19 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
       expect.objectContaining({ count: 1 })
     )
 
+    // Invalid transition: cannot inspect before receiving
+    await expect(
+      adminInspectReturn(
+        {
+          params: { id: "return_2" },
+          auth_context: { actor_id: "admin_1" },
+          validatedBody: { result: "sellable", note: "Too early" },
+          scope: { resolve },
+        } as any,
+        makeRes().res
+      )
+    ).rejects.toThrow("Cannot inspect return request")
+
     // Approve
     const { res: appRes, json: appJson } = makeRes()
     await adminApproveReturn(
@@ -229,23 +244,6 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
     expect(appJson).toHaveBeenCalledWith(
       expect.objectContaining({
         return_request: expect.objectContaining({ status: "approved" }),
-      })
-    )
-
-    // Reject
-    const { res: rejRes, json: rejJson } = makeRes()
-    await adminRejectReturn(
-      {
-        params: { id: "return_2" },
-        auth_context: { actor_id: "admin_1" },
-        validatedBody: { reject_reason: "Window expired" },
-        scope: { resolve },
-      } as any,
-      rejRes
-    )
-    expect(rejJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        return_request: expect.objectContaining({ status: "rejected" }),
       })
     )
 
@@ -318,6 +316,27 @@ describe("Store & Admin Returns / RMA (HAD-21)", () => {
             reference_id: "REF-9988",
           }),
         }),
+      })
+    )
+
+    // Reject (tested on a requested return)
+    baseReturn = {
+      ...baseReturn,
+      metadata: { rma_status: "requested", reason: "wrong_size" },
+    }
+    const { res: rejRes, json: rejJson } = makeRes()
+    await adminRejectReturn(
+      {
+        params: { id: "return_2" },
+        auth_context: { actor_id: "admin_1" },
+        validatedBody: { reject_reason: "Window expired" },
+        scope: { resolve },
+      } as any,
+      rejRes
+    )
+    expect(rejJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        return_request: expect.objectContaining({ status: "rejected" }),
       })
     )
   })

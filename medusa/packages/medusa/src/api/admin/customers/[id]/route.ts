@@ -66,6 +66,8 @@ export const POST = async (
   res.status(200).json({ customer })
 }
 
+export const PATCH = POST
+
 export const DELETE = async (
   req: AuthenticatedMedusaRequest,
   res: MedusaResponse<HttpTypes.AdminCustomerDeleteResponse>

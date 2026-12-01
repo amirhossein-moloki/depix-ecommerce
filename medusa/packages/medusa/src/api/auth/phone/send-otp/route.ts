@@ -1,3 +1,4 @@
+import * as crypto from "crypto"
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { ContainerRegistrationKeys, MedusaError, Modules } from "@medusajs/framework/utils"
 import {
@@ -8,6 +9,10 @@ import { SendOtpRequestType } from "../validators"
 
 // In-memory fallback OTP storage if cache module service is not configured
 export const memoryOtpStore = new Map<string, { code: string; expiresAt: number }>()
+export const memoryOtpAttemptStore = new Map<
+  string,
+  { count: number; expiresAt: number }
+>()
 
 export const isSkipOtpEnabled = (): boolean => {
   const val = (process.env.SKIP_OTP || process.env.skip_otp || "").toLowerCase().trim()
@@ -37,18 +42,20 @@ export const POST = async (
 
   const skipOtp = isSkipOtpEnabled()
 
-  // Generate 5-digit OTP code (use fixed '00000' in dev when SKIP_OTP is enabled)
+  // Generate cryptographically secure 5-digit OTP code (use fixed '00000' in dev when SKIP_OTP is enabled)
   const code = skipOtp
     ? "00000"
-    : Math.floor(10000 + Math.random() * 90000).toString()
+    : crypto.randomInt(10000, 100000).toString()
   const ttlSeconds = 300 // 5 minutes
   const cacheKey = `otp:phone:${normalizedPhone}`
+  const attemptCacheKey = `otp:attempts:${normalizedPhone}`
 
   // Try saving to Medusa Cache module service, fallback to memoryOtpStore
   try {
     const cacheService = req.scope.resolve<any>(Modules.CACHE)
     if (cacheService && typeof cacheService.set === "function") {
       await cacheService.set(cacheKey, { code }, ttlSeconds)
+      await cacheService.invalidate?.(attemptCacheKey).catch(() => undefined)
     } else {
       memoryOtpStore.set(cacheKey, {
         code,
@@ -61,6 +68,7 @@ export const POST = async (
       expiresAt: Date.now() + ttlSeconds * 1000,
     })
   }
+  memoryOtpAttemptStore.delete(attemptCacheKey)
 
   // Send OTP via SMS Notification Service unless skipOtp is enabled
   let logger: any

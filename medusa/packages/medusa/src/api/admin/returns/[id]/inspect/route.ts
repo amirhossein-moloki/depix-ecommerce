@@ -4,6 +4,7 @@ import {
 } from "@medusajs/framework/http"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
 import {
+  assertReturnTransition,
   formatReturnRequest,
   restoreSellableReturnInventory,
 } from "../../../../store/returns/helpers"
@@ -27,11 +28,19 @@ export const POST = async (
     )
   }
 
+  assertReturnTransition(ret, ["received"], "inspect")
+
   const { result, note } = req.validatedBody
   let restoredInventoryCount = 0
 
   if (result === "sellable" && !ret.metadata?.inspection?.inventory_restored) {
-    restoredInventoryCount = await restoreSellableReturnInventory(req.scope, ret)
+    restoredInventoryCount = await restoreSellableReturnInventory(req.scope, {
+      ...ret,
+      metadata: {
+        ...(ret.metadata ?? {}),
+        inspected_by: req.auth_context?.actor_id ?? null,
+      },
+    })
   }
 
   const updated = await orderService.updateReturns({
@@ -52,5 +61,10 @@ export const POST = async (
     },
   })
 
-  return res.json({ return_request: formatReturnRequest(updated) })
+  const formatted = formatReturnRequest({
+    ...updated,
+    items: updated?.items ?? ret.items,
+    order: updated?.order ?? ret.order,
+  })
+  return res.json({ return_request: formatted, return: formatted })
 }

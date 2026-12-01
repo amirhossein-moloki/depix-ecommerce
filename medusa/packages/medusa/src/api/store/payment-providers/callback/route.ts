@@ -22,32 +22,30 @@ export const POST = async (
     )
   }
 
+  if (!payment_collection_id || !session_id) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "Parameters 'payment_collection_id' and 'session_id' are required for payment callback verification."
+    )
+  }
+
   const paymentModuleService = req.scope.resolve("payment")
 
   try {
     // Process authorization/verification via Medusa Payment Module
-    if (payment_collection_id && session_id) {
-      const session = await paymentModuleService.authorizePaymentSession(
-        session_id as string,
-        {
-          callbackData: callbackParams,
-          gateway,
-        }
-      )
-
-      return res.status(200).json({
-        success: true,
-        status: (session as any)?.status,
-        session_id: session?.id,
-        message: "Payment callback processed and verified.",
-      })
-    }
+    const session = await paymentModuleService.authorizePaymentSession(
+      session_id as string,
+      {
+        callbackData: callbackParams,
+        gateway,
+      }
+    )
 
     return res.status(200).json({
       success: true,
-      gateway,
-      callbackData: callbackParams,
-      message: "Callback received.",
+      status: (session as any)?.status,
+      session_id: session?.id,
+      message: "Payment callback processed and verified.",
     })
   } catch (error: any) {
     throw new MedusaError(

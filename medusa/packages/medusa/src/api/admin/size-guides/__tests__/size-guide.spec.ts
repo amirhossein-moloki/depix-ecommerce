@@ -193,8 +193,7 @@ describe("Size Guide Module & API Endpoints", () => {
         const template = { id: "sgtmpl_1", name: "قالب عمومی" }
         mockSizeGuideService.retrieveSizeGuideTemplate.mockResolvedValue(template)
         mockSizeGuideService.listProductSizeGuides.mockResolvedValue([
-          [{ id: "psguide_1", product_id: "prod_1" }],
-          1,
+          { id: "psguide_1", product_id: "prod_1" },
         ])
         mockReq.params.id = "sgtmpl_1"
 
@@ -205,7 +204,7 @@ describe("Size Guide Module & API Endpoints", () => {
       it("should delete template when unassigned", async () => {
         const template = { id: "sgtmpl_1", name: "قالب عمومی" }
         mockSizeGuideService.retrieveSizeGuideTemplate.mockResolvedValue(template)
-        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([[], 0])
+        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([])
         mockReq.params.id = "sgtmpl_1"
 
         await adminDeleteTemplate(mockReq, mockRes)
@@ -225,7 +224,7 @@ describe("Size Guide Module & API Endpoints", () => {
       it("should return size guide for product", async () => {
         mockProductService.retrieveProduct.mockResolvedValue({ id: "prod_1" })
         const guide = { id: "psguide_1", product_id: "prod_1", title: "راهنمای محصول" }
-        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([[guide], 1])
+        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([guide])
         mockReq.params.id = "prod_1"
 
         await adminGetProductSizeGuide(mockReq, mockRes)
@@ -270,7 +269,7 @@ describe("Size Guide Module & API Endpoints", () => {
 
       it("should upsert custom guide for product", async () => {
         mockProductService.retrieveProduct.mockResolvedValue({ id: "prod_1", title: "کفش ورزشی" })
-        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([[], 0])
+        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([])
         const created = { id: "psguide_custom", product_id: "prod_1", title: "راهنمای کفش" }
         mockSizeGuideService.createProductSizeGuides.mockResolvedValue(created)
 
@@ -292,8 +291,7 @@ describe("Size Guide Module & API Endpoints", () => {
       it("should remove size guide from product", async () => {
         mockProductService.retrieveProduct.mockResolvedValue({ id: "prod_1" })
         mockSizeGuideService.listProductSizeGuides.mockResolvedValue([
-          [{ id: "psguide_1", product_id: "prod_1" }],
-          1,
+          { id: "psguide_1", product_id: "prod_1" },
         ])
         mockReq.params.id = "prod_1"
 
@@ -327,7 +325,7 @@ describe("Size Guide Module & API Endpoints", () => {
           image_url: "https://example.com/guide.jpg",
           metadata: { internal_notes: "secret" },
         }
-        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([[guide], 1])
+        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([guide])
         mockReq.params.id = "prod_1"
 
         await storeGetProductSizeGuide(mockReq, mockRes)
@@ -361,7 +359,7 @@ describe("Size Guide Module & API Endpoints", () => {
           id: "prod_1",
           status: "published",
         })
-        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([[], 0])
+        mockSizeGuideService.listProductSizeGuides.mockResolvedValue([])
         mockReq.params.id = "prod_1"
 
         await storeGetProductSizeGuide(mockReq, mockRes)

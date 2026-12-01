@@ -22,8 +22,8 @@ export const GET = async (
     )
   }
 
-  const [guides] = await sizeGuideService.listProductSizeGuides({ product_id: id })
-  const size_guide = guides[0] || null
+  const guides = await sizeGuideService.listProductSizeGuides({ product_id: id })
+  const size_guide = (Array.isArray(guides) ? guides[0] : null) || null
 
   res.json({ size_guide })
 }
@@ -82,10 +82,10 @@ export const PUT = async (
     effectiveRows
   )
 
-  const [existingList] = await sizeGuideService.listProductSizeGuides({
+  const existingList = await sizeGuideService.listProductSizeGuides({
     product_id: id,
   })
-  const existing = existingList[0]
+  const existing = Array.isArray(existingList) ? existingList[0] : undefined
 
   const payload: Record<string, any> = {
     product_id: id,
@@ -130,8 +130,8 @@ export const DELETE = async (
     )
   }
 
-  const [guides] = await sizeGuideService.listProductSizeGuides({ product_id: id })
-  const existing = guides[0]
+  const guides = await sizeGuideService.listProductSizeGuides({ product_id: id })
+  const existing = Array.isArray(guides) ? guides[0] : undefined
 
   if (existing) {
     await sizeGuideService.deleteProductSizeGuides(existing.id)

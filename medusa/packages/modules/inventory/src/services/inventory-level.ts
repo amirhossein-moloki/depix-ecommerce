@@ -3,7 +3,10 @@ import { BigNumber, ModulesSdkUtils } from "@medusajs/framework/utils"
 import { applyEntityHooks } from "../utils/apply-decorators"
 
 import { InventoryLevel } from "@models"
-import { InventoryLevelRepository } from "@repositories"
+import {
+  InventoryLevelRepository,
+  LockedInventoryLevelRow,
+} from "@repositories"
 
 type InjectedDependencies = {
   inventoryLevelRepository: InventoryLevelRepository
@@ -18,6 +21,69 @@ export default class InventoryLevelService extends ModulesSdkUtils.MedusaInterna
   constructor(container: InjectedDependencies) {
     super(container)
     this.inventoryLevelRepository = container.inventoryLevelRepository
+  }
+
+  async acquireAdvisoryTransactionLock(
+    lockKey: string,
+    context: Context = {}
+  ): Promise<void> {
+    if (typeof this.inventoryLevelRepository?.acquireAdvisoryTransactionLock === "function") {
+      await this.inventoryLevelRepository.acquireAdvisoryTransactionLock(
+        lockKey,
+        context
+      )
+    }
+  }
+
+  async lockInventoryLevelsForUpdate(
+    pairs: Array<{ inventory_item_id: string; location_id: string }>,
+    context: Context = {}
+  ): Promise<LockedInventoryLevelRow[] | null> {
+    if (typeof this.inventoryLevelRepository?.lockInventoryLevelsForUpdate === "function") {
+      return await this.inventoryLevelRepository.lockInventoryLevelsForUpdate(
+        pairs,
+        context
+      )
+    }
+    return null
+  }
+
+  async atomicIncrementReservedQuantity(
+    inventoryItemId: string,
+    locationId: string,
+    delta: number,
+    requiredAvailable: number,
+    context: Context = {}
+  ): Promise<LockedInventoryLevelRow | null> {
+    if (typeof this.inventoryLevelRepository?.atomicIncrementReservedQuantity === "function") {
+      return await this.inventoryLevelRepository.atomicIncrementReservedQuantity(
+        inventoryItemId,
+        locationId,
+        delta,
+        requiredAvailable,
+        context
+      )
+    }
+    return null
+  }
+
+  async atomicDeductStockedQuantity(
+    inventoryItemId: string,
+    locationId: string,
+    quantity: number,
+    requiredAvailable: number,
+    context: Context = {}
+  ): Promise<{ row: LockedInventoryLevelRow; quantityBefore: number } | null> {
+    if (typeof this.inventoryLevelRepository?.atomicDeductStockedQuantity === "function") {
+      return await this.inventoryLevelRepository.atomicDeductStockedQuantity(
+        inventoryItemId,
+        locationId,
+        quantity,
+        requiredAvailable,
+        context
+      )
+    }
+    return null
   }
 
   async retrieveStockedQuantity(

@@ -1,5 +1,9 @@
 import { z } from "@medusajs/framework/zod"
-import { AddressPayloadInner, refineIranianAddress } from "../../utils/common-validators"
+import {
+  AddressPayloadInner,
+  refineIranianAddress,
+  refineIranianAddressPartial,
+} from "../../utils/common-validators"
 import { createFindParams, createSelectParams } from "../../utils/validators"
 
 export const StoreGetCustomerParams = createSelectParams()
@@ -33,7 +37,15 @@ export const StoreCreateCustomerAddress = refineIranianAddress(
   )
 )
 
-export const StoreUpdateCustomerAddress = StoreCreateCustomerAddress
+export const StoreUpdateCustomerAddress = refineIranianAddressPartial(
+  AddressPayloadInner.merge(
+    z.object({
+      address_name: z.string().nullish(),
+      is_default_shipping: z.boolean().optional(),
+      is_default_billing: z.boolean().optional(),
+    })
+  )
+)
 
 export const StoreGetCustomerAddressesParams = createFindParams({
   offset: 0,

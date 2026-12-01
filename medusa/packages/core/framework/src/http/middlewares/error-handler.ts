@@ -55,10 +55,16 @@ export function getHttpResponseFromError(err: any): ErrorHttpResponse {
     case QUERY_RUNNER_RELEASED:
     case TRANSACTION_STARTED:
     case TRANSACTION_NOT_STARTED:
-    case MedusaError.Types.CONFLICT:
       statusCode = 409
       body.code = INVALID_STATE_ERROR
       body.message =
+        "The request conflicted with another request. You may retry the request with the provided Idempotency-Key."
+      break
+    case MedusaError.Types.CONFLICT:
+      statusCode = 409
+      body.code = error.code || INVALID_STATE_ERROR
+      body.message =
+        error.message ||
         "The request conflicted with another request. You may retry the request with the provided Idempotency-Key."
       break
     case MedusaError.Types.UNAUTHORIZED:

@@ -110,14 +110,25 @@ export function partitionShippingMethodRefreshUpdates(
     const shippingOption = shippingOptions.find(
       (s) => s.id === shippingMethod.shipping_option_id
     )!
+    const calculatedAmount = shippingOption.calculated_price.calculated_amount
+    const isFreeShipping = shippingMethod.data?.is_free_shipping === true
 
     return {
       id: shippingMethod.id,
       shipping_option_id: shippingOption.id,
       name: shippingOption.name,
-      amount: shippingOption.calculated_price.calculated_amount,
+      // Preserve applied free shipping through workflow refresh; store routes re-evaluate eligibility afterwards.
+      amount: isFreeShipping ? 0 : calculatedAmount,
       is_tax_inclusive:
         shippingOption.calculated_price.is_calculated_price_tax_inclusive,
+      ...(isFreeShipping
+        ? {
+            data: {
+              ...(shippingMethod.data ?? {}),
+              original_amount_irr: calculatedAmount,
+            },
+          }
+        : {}),
     }
   })
 

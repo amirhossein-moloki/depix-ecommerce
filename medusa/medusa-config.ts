@@ -1,9 +1,11 @@
 import { defineConfig } from "@medusajs/framework/utils"
 
+const redisUrl = process.env.REDIS_URL
+
 module.exports = defineConfig({
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL || "postgres://postgres:postgres@localhost:5432/depix_db",
-    redisUrl: process.env.REDIS_URL,
+    redisUrl,
     http: {
       storeCors: process.env.STORE_CORS || "http://localhost:8000",
       adminCors: process.env.ADMIN_CORS || "http://localhost:7000,http://localhost:7001,http://localhost:5173",
@@ -20,6 +22,27 @@ module.exports = defineConfig({
     disable: process.env.DISABLE_MEDUSA_ADMIN === "true",
   },
   modules: [
+    ...(redisUrl
+      ? [
+          {
+            resolve: "@medusajs/medusa/cache-redis",
+            options: { redisUrl },
+          },
+          {
+            resolve: "@medusajs/medusa/locking",
+            options: {
+              providers: [
+                {
+                  id: "locking-redis",
+                  resolve: "@medusajs/medusa/locking-redis",
+                  is_default: true,
+                  options: { redisUrl },
+                },
+              ],
+            },
+          },
+        ]
+      : []),
     {
       key: "walletModuleService",
       resolve: "@medusajs/wallet",

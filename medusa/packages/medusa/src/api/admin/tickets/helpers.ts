@@ -67,15 +67,148 @@ export function normalizeTicketPriority(rawPriority: string): NormalizedTicketPr
   return normalized
 }
 
-export function formatTicketMessage<T extends Record<string, any>>(msg: T): T {
+const MAX_TICKET_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+export type SafeAttachmentMimeType =
+  | "image/jpeg"
+  | "image/png"
+  | "image/webp"
+  | "application/pdf"
+
+export function detectSafeAttachmentMimeType(
+  buffer: Buffer,
+  declaredMime?: string,
+  filename?: string
+): SafeAttachmentMimeType {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "Attachment file is empty or invalid."
+    )
+  }
+  if (buffer.length > MAX_TICKET_ATTACHMENT_BYTES) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "Attachment file exceeds maximum allowed size of 10MB."
+    )
+  }
+
+  const headText = buffer.subarray(0, 512).toString("utf8").trimStart().toLowerCase()
+  const lowerMime = String(declaredMime || "").toLowerCase()
+  const lowerExt = path.extname(String(filename || "")).toLowerCase()
+
+  if (
+    lowerMime.includes("svg") ||
+    lowerMime.includes("html") ||
+    lowerMime.includes("xml") ||
+    lowerExt === ".svg" ||
+    lowerExt === ".html" ||
+    lowerExt === ".htm" ||
+    headText.startsWith("<svg") ||
+    headText.includes("<svg") ||
+    headText.startsWith("<!doctype") ||
+    headText.startsWith("<html") ||
+    headText.startsWith("<?xml")
+  ) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "SVG, HTML, and XML attachments are not allowed."
+    )
+  }
+
+  let detected: SafeAttachmentMimeType | null = null
+  if (
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff
+  ) {
+    detected = "image/jpeg"
+  } else if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    detected = "image/png"
+  } else if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    detected = "image/webp"
+  } else if (
+    buffer.length >= 5 &&
+    buffer.subarray(0, 5).toString("ascii") === "%PDF-"
+  ) {
+    detected = "application/pdf"
+  }
+
+  if (!detected) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "Unsupported file content. Allowed formats: JPG, PNG, WebP, PDF."
+    )
+  }
+
+  if (
+    lowerMime &&
+    lowerMime !== "application/octet-stream" &&
+    lowerMime !== detected
+  ) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      `Declared MIME type '${declaredMime}' does not match file signature '${detected}'.`
+    )
+  }
+
+  return detected
+}
+
+export function formatTicketAttachment(
+  att: any,
+  audience: "store" | "admin" = "store"
+) {
+  if (!att || typeof att !== "object") {
+    return att
+  }
+  const { storage_path: _hiddenPath, ...safe } = att
+  const prefix = audience === "admin" ? "/admin" : "/store"
+  const downloadUrl = att.id
+    ? `${prefix}/ticket-attachments/${att.id}/download`
+    : (att.url ?? null)
+
+  return {
+    ...safe,
+    url: downloadUrl,
+    download_url: downloadUrl,
+  }
+}
+
+export function formatTicketMessage<T extends Record<string, any>>(
+  msg: T,
+  audience?: "store" | "admin"
+): T {
   if (!msg || typeof msg !== "object") {
     return msg
   }
+  const resolvedAudience: "store" | "admin" =
+    audience === "admin" ? "admin" : "store"
   const normalizedSenderType =
     msg.sender_type === "user" ? "admin" : msg.sender_type
   const senderName =
     msg.sender_name ?? msg.metadata?.sender_name ?? null
   const isInternal = Boolean(msg.is_internal_note ?? msg.is_internal ?? false)
+  const formattedAttachments = Array.isArray(msg.attachments)
+    ? msg.attachments.map((att: any) =>
+        formatTicketAttachment(att, resolvedAudience)
+      )
+    : msg.attachments
 
   return {
     ...msg,
@@ -83,16 +216,40 @@ export function formatTicketMessage<T extends Record<string, any>>(msg: T): T {
     sender_name: senderName,
     is_internal: isInternal,
     is_internal_note: isInternal,
+    ...(formattedAttachments !== undefined
+      ? { attachments: formattedAttachments }
+      : {}),
   }
 }
 
 export function getTicketAttachmentsDir(): string {
   const dir = path.resolve(
     process.env.TICKET_ATTACHMENTS_DIR ||
-      path.join(process.cwd(), "uploads", "ticket-attachments")
+      path.join(process.cwd(), "private-storage", "ticket-attachments")
   )
   fs.mkdirSync(dir, { recursive: true })
   return dir
+}
+
+export function isPathWithinTicketAttachmentsDir(filePath: string): boolean {
+  if (!filePath || typeof filePath !== "string") {
+    return false
+  }
+  try {
+    const baseDir = getTicketAttachmentsDir()
+    const resolvedBase = fs.existsSync(baseDir)
+      ? fs.realpathSync(baseDir)
+      : path.resolve(baseDir)
+    const candidate = fs.existsSync(filePath)
+      ? fs.realpathSync(filePath)
+      : path.resolve(filePath)
+    return (
+      candidate === resolvedBase ||
+      candidate.startsWith(resolvedBase + path.sep)
+    )
+  } catch {
+    return false
+  }
 }
 
 export interface StagedAttachmentMeta {
@@ -101,6 +258,8 @@ export interface StagedAttachmentMeta {
   storage_path: string
   mime_type: string
   file_size: number
+  owner_id?: string | null
+  owner_type?: "customer" | "user" | null
 }
 
 export function stageTicketAttachment(file: {
@@ -108,10 +267,29 @@ export function stageTicketAttachment(file: {
   mimetype: string
   size: number
   buffer: Buffer
+  owner_id?: string
+  owner_type?: "customer" | "user"
 }): StagedAttachmentMeta {
+  const safeMime = detectSafeAttachmentMimeType(
+    file.buffer,
+    file.mimetype,
+    file.originalname
+  )
+  const extByMime: Record<SafeAttachmentMimeType, string> = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+  }
+
   const attachmentId = `tktatt_${crypto.randomBytes(10).toString("hex")}`
   const dir = getTicketAttachmentsDir()
-  const safeName = path.basename(file.originalname || "attachment").replace(/[^a-zA-Z0-9._-]/g, "_")
+  const baseOriginal = path
+    .basename(file.originalname || "attachment")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+  const safeName = baseOriginal.toLowerCase().endsWith(extByMime[safeMime])
+    ? baseOriginal
+    : `${baseOriginal}${extByMime[safeMime]}`
   const storagePath = path.join(dir, `${attachmentId}_${safeName}`)
   const metaPath = path.join(dir, `${attachmentId}.meta.json`)
 
@@ -121,8 +299,10 @@ export function stageTicketAttachment(file: {
     attachment_id: attachmentId,
     original_filename: file.originalname || safeName,
     storage_path: storagePath,
-    mime_type: file.mimetype || "application/octet-stream",
+    mime_type: safeMime,
     file_size: Number(file.size ?? file.buffer.length),
+    owner_id: file.owner_id ?? null,
+    owner_type: file.owner_type ?? null,
   }
 
   fs.writeFileSync(metaPath, JSON.stringify(meta))
@@ -130,7 +310,8 @@ export function stageTicketAttachment(file: {
 }
 
 export function resolveStagedAttachments(
-  attachmentIds: string[]
+  attachmentIds: string[],
+  expectedOwner?: { ownerId: string; ownerType?: "customer" | "user" }
 ): Array<{
   original_filename: string
   storage_path: string
@@ -158,6 +339,29 @@ export function resolveStagedAttachments(
     const meta = JSON.parse(
       fs.readFileSync(metaPath, "utf-8")
     ) as StagedAttachmentMeta
+
+    if (!isPathWithinTicketAttachmentsDir(meta.storage_path)) {
+      throw new MedusaError(
+        MedusaError.Types.FORBIDDEN,
+        "Invalid attachment storage path."
+      )
+    }
+
+    if (expectedOwner) {
+      if (
+        !meta.owner_id ||
+        meta.owner_id !== expectedOwner.ownerId ||
+        (expectedOwner.ownerType &&
+          meta.owner_type &&
+          meta.owner_type !== expectedOwner.ownerType)
+      ) {
+        throw new MedusaError(
+          MedusaError.Types.FORBIDDEN,
+          "You are not authorized to attach this file."
+        )
+      }
+    }
+
     resolved.push({
       original_filename: meta.original_filename,
       storage_path: meta.storage_path,

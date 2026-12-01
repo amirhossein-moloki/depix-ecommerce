@@ -1913,6 +1913,12 @@ paths:
                   - high
                   - urgent
                   default: normal
+                attachment_ids:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: string
+                  description: Staged attachment IDs uploaded via `/store/support/attachments`. Direct `storage_path` fields are rejected (`400`).
       responses:
         '201':
           description: Support ticket created.
@@ -1929,6 +1935,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /admin/tickets:
     get:
       summary: List Admin Support Tickets
@@ -2256,11 +2264,56 @@ paths:
                     type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /store/auth/otp/send:
+    post:
+      summary: Send Phone OTP Code (Store Alias)
+      operationId: sendStoreOtpCode
+      description: Alias for `/auth/phone/send-otp` with Redis + IP/phone rate limiting.
+      tags:
+      - Authentication
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - phone
+              properties:
+                phone:
+                  type: string
+                  example: 09123456789
+      responses:
+        '200':
+          description: OTP code sent successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - message
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  phone:
+                    type: string
+                    example: "+989123456789"
+                  message:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /auth/phone/verify:
     post:
       summary: Verify Phone OTP Code
       operationId: verifyPhoneOtpCode
-      description: Verify OTP code and issue JWT session token for customer. In dev environments with `SKIP_OTP=true`, entering '00000' is accepted directly. Customer email/password authentication is disabled in favor of phone OTP.
+      description: Verify OTP code and issue JWT session token for customer. Invalidates OTP after 5 failed attempts and blocks suspended accounts (`403`).
       tags:
       - Authentication
       security: []
@@ -2297,6 +2350,55 @@ paths:
                     type: object
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /store/auth/otp/verify:
+    post:
+      summary: Verify Phone OTP Code (Store Alias)
+      operationId: verifyStoreOtpCode
+      description: Alias for `/auth/phone/verify` with rate limiting, 5-attempt lockout, and blocked-account enforcement.
+      tags:
+      - Authentication
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - phone
+              - code
+              properties:
+                phone:
+                  type: string
+                  example: 09123456789
+                code:
+                  type: string
+                  example: '00000'
+      responses:
+        '200':
+          description: Authentication successful.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - token
+                - customer
+                properties:
+                  token:
+                    type: string
+                  customer:
+                    type: object
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /auth/user/emailpass:
     post:
       summary: Admin Email/Password Login
@@ -2340,6 +2442,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /store/products:
     get:
       summary: List Products with Filtering and Pagination
@@ -3305,6 +3409,489 @@ paths:
                       remaining_amount_irr:
                         type: number
                         nullable: true
+  /store/shipping-options/{id}/calculate:
+    post:
+      summary: Calculate Storefront Shipping Option Price
+      operationId: calculateStoreShippingOptionPrice
+      description: Calculates the price for a storefront shipping option in IRR, applying active `FreeShippingRule` eligibility when `cart_id` qualifies.
+      tags:
+      - Carts & Checkout
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - cart_id
+              properties:
+                cart_id:
+                  type: string
+                data:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: Calculated shipping option with IRR price and optional free-shipping override
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_option
+                properties:
+                  shipping_option:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      amount:
+                        type: number
+                      original_amount:
+                        type: number
+                      is_free_shipping:
+                        type: boolean
+                      is_tax_inclusive:
+                        type: boolean
+                      calculated_price:
+                        type: object
+                        additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /admin/shipping-options:
+    get:
+      summary: List Shipping Options (Admin)
+      operationId: listAdminShippingOptions
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          default: 20
+      - name: offset
+        in: query
+        schema:
+          type: integer
+          default: 0
+      - name: q
+        in: query
+        schema:
+          type: string
+      - name: service_zone_id
+        in: query
+        schema:
+          type: string
+      - name: shipping_profile_id
+        in: query
+        schema:
+          type: string
+      - name: provider_id
+        in: query
+        schema:
+          type: string
+      - name: is_return
+        in: query
+        schema:
+          type: boolean
+      - name: admin_only
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: List of admin shipping options with IRR amounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_options
+                - count
+                - offset
+                - limit
+                properties:
+                  shipping_options:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminShippingOption'
+                  count:
+                    type: integer
+                  offset:
+                    type: integer
+                  limit:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      summary: Create Shipping Option (Admin)
+      operationId: createAdminShippingOption
+      description: Creates a shipping option. Accepts either native Medusa `prices` or simplified Iranian pricing fields (`amount_irr`, optional `price_unit=irr|irt` which converts Toman ×10 to Rial, `estimated_days`, `description`, `is_active`, `is_return`).
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                amount_irr:
+                  type: number
+                  minimum: 0
+                price_unit:
+                  type: string
+                  enum:
+                  - irr
+                  - irt
+                  default: irr
+                estimated_days:
+                  type: string
+                  nullable: true
+                description:
+                  type: string
+                  nullable: true
+                is_active:
+                  type: boolean
+                  default: true
+                is_return:
+                  type: boolean
+                  default: false
+                price_type:
+                  type: string
+                  enum:
+                  - flat
+                  - calculated
+                service_zone_id:
+                  type: string
+                shipping_profile_id:
+                  type: string
+                provider_id:
+                  type: string
+                type_id:
+                  type: string
+                type:
+                  type: object
+                prices:
+                  type: array
+                  items:
+                    type: object
+                rules:
+                  type: array
+                  items:
+                    type: object
+                metadata:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: Created shipping option
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_option
+                properties:
+                  shipping_option:
+                    $ref: '#/components/schemas/AdminShippingOption'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/shipping-options/{id}:
+    get:
+      summary: Get Shipping Option (Admin)
+      operationId: getAdminShippingOption
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Shipping option details
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_option
+                properties:
+                  shipping_option:
+                    $ref: '#/components/schemas/AdminShippingOption'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      summary: Update Shipping Option (Admin POST)
+      operationId: updateAdminShippingOptionPost
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                amount_irr:
+                  type: number
+                  minimum: 0
+                price_unit:
+                  type: string
+                  enum:
+                  - irr
+                  - irt
+                estimated_days:
+                  type: string
+                  nullable: true
+                description:
+                  type: string
+                  nullable: true
+                is_active:
+                  type: boolean
+                is_return:
+                  type: boolean
+                price_type:
+                  type: string
+                  enum:
+                  - flat
+                  - calculated
+                prices:
+                  type: array
+                  items:
+                    type: object
+                rules:
+                  type: array
+                  items:
+                    type: object
+                metadata:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: Updated shipping option
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_option
+                properties:
+                  shipping_option:
+                    $ref: '#/components/schemas/AdminShippingOption'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Update Shipping Option (Admin PUT)
+      operationId: updateAdminShippingOptionPut
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                amount_irr:
+                  type: number
+                  minimum: 0
+                price_unit:
+                  type: string
+                  enum:
+                  - irr
+                  - irt
+                estimated_days:
+                  type: string
+                  nullable: true
+                description:
+                  type: string
+                  nullable: true
+                is_active:
+                  type: boolean
+                is_return:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated shipping option
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_option
+                properties:
+                  shipping_option:
+                    $ref: '#/components/schemas/AdminShippingOption'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      summary: Update Shipping Option (Admin PATCH)
+      operationId: updateAdminShippingOptionPatch
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                amount_irr:
+                  type: number
+                  minimum: 0
+                price_unit:
+                  type: string
+                  enum:
+                  - irr
+                  - irt
+                estimated_days:
+                  type: string
+                  nullable: true
+                description:
+                  type: string
+                  nullable: true
+                is_active:
+                  type: boolean
+                is_return:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated shipping option
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - shipping_option
+                properties:
+                  shipping_option:
+                    $ref: '#/components/schemas/AdminShippingOption'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Delete Shipping Option (Admin)
+      operationId: deleteAdminShippingOption
+      tags:
+      - Admin Shipping Options
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Deleted shipping option
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - id
+                - object
+                - deleted
+                properties:
+                  id:
+                    type: string
+                  object:
+                    type: string
+                    example: shipping_option
+                  deleted:
+                    type: boolean
+                    example: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /store/free-shipping-rules/active:
     get:
       summary: Get Active Free Shipping Rules
@@ -3439,7 +4026,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/ErrorResponse'
   /store/carts/{id}/promotions/{code}:
     delete:
       summary: Remove Promotion Code from Cart
@@ -3521,6 +4108,8 @@ paths:
                     type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /store/payments/initiate:
     post:
       summary: Initiate Online Payment Gateway Session
@@ -3574,6 +4163,8 @@ paths:
                     type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /store/payments/verify:
     post:
       summary: Verify Payment Gateway Callback and Complete Order
@@ -3626,11 +4217,16 @@ paths:
                     type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /store/payments/{id}/inquiry:
     get:
       summary: Inquire Payment Status from Zibal Gateway
       tags:
       - Carts & Checkout
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
       parameters:
       - name: id
         in: path
@@ -3665,6 +4261,12 @@ paths:
                     - type: integer
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /payment/callback:
     get:
       summary: Zibal Payment Gateway Callback Redirect (GET)
@@ -3733,6 +4335,7 @@ paths:
   /store/carts/{id}/complete:
     post:
       summary: Complete Cart / Place Order
+      description: Atomically reserves/deducts PostgreSQL inventory via `SELECT ... FOR UPDATE` and places the order. Returns `409 Conflict` if any item has insufficient stock.
       tags:
       - Carts & Checkout
       parameters:
@@ -3754,14 +4357,21 @@ paths:
                     example: order
                   order:
                     $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /store/orders/{id}:
     get:
       summary: Get Order Details
       operationId: getStoreOrder
-      description: Retrieves order details by ID, including `metadata`, `customer_id`, `payment_status`, `fulfillment_status`, and `payment_collections` by default.
+      description: Retrieves order details strictly scoped to the authenticated customer (`order.customer_id === actor_id`).
       tags:
       - Orders & Fulfillments
       - Store Orders
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
       parameters:
       - name: id
         in: path
@@ -3785,6 +4395,114 @@ paths:
                 properties:
                   order:
                     $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /store/orders/{id}/payment-inquire:
+    get:
+      summary: Server-Side Order Payment Gateway Inquiry (GET)
+      operationId: getStoreOrderPaymentInquire
+      description: Connects directly server-side to the payment gateway API, validates customer ownership (`order.customer_id === actor_id`) and IRR amount against `order.total`, and returns idempotent inquiry status.
+      tags:
+      - Store Orders
+      - Carts & Checkout
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Gateway payment inquiry result for order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPaymentInquireResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      summary: Server-Side Order Payment Gateway Inquiry (POST)
+      operationId: postStoreOrderPaymentInquire
+      description: Connects directly server-side to the payment gateway API, validates customer ownership (`order.customer_id === actor_id`) and IRR amount against `order.total`, and reconciles order payment status idempotently.
+      tags:
+      - Store Orders
+      - Carts & Checkout
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Gateway payment inquiry result for order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPaymentInquireResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /store/orders/{id}/transfer/request:
+    post:
+      summary: Request Order Ownership Transfer
+      operationId: requestStoreOrderTransfer
+      tags:
+      - Store Orders
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description:
+                  type: string
+                update_order_email:
+                  type: string
+                  format: email
+      responses:
+        '200':
+          description: Order transfer requested
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - order
+                properties:
+                  order:
+                    $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /store/orders/{id}/cancel:
@@ -4245,6 +4963,67 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+    patch:
+      summary: Update Customer Address (Partial PATCH)
+      operationId: patchCustomerAddress
+      tags:
+      - Store Customers
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: address_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name:
+                  type: string
+                last_name:
+                  type: string
+                phone:
+                  type: string
+                company:
+                  type: string
+                address_1:
+                  type: string
+                address_2:
+                  type: string
+                city:
+                  type: string
+                province:
+                  type: string
+                postal_code:
+                  type: string
+                country_code:
+                  type: string
+                is_default_shipping:
+                  type: boolean
+                is_default_billing:
+                  type: boolean
+                metadata:
+                  type: object
+      responses:
+        '200':
+          description: Updated customer address.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  customer:
+                    $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
     delete:
       summary: Delete Customer Address
       operationId: deleteCustomerAddress
@@ -4261,7 +5040,7 @@ paths:
           type: string
       responses:
         '200':
-          description: Address deleted.
+          description: Address deleted (returns deleted `address_id` and updated parent customer).
           content:
             application/json:
               schema:
@@ -4273,6 +5052,7 @@ paths:
                 properties:
                   id:
                     type: string
+                    description: The deleted address ID.
                   object:
                     type: string
                     example: address
@@ -4304,6 +5084,14 @@ paths:
         in: query
         schema:
           type: string
+      - name: phone
+        in: query
+        schema:
+          type: string
+      - name: is_blocked
+        in: query
+        schema:
+          type: boolean
       responses:
         '200':
           description: List of customers.
@@ -4436,6 +5224,55 @@ paths:
                 properties:
                   customer:
                     $ref: '#/components/schemas/Customer'
+    patch:
+      summary: Update Customer (Admin PATCH)
+      operationId: patchAdminCustomer
+      tags:
+      - Admin Customers
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name:
+                  type: string
+                last_name:
+                  type: string
+                phone:
+                  type: string
+                company_name:
+                  type: string
+                metadata:
+                  type: object
+      responses:
+        '200':
+          description: Updated customer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - customer
+                properties:
+                  customer:
+                    $ref: '#/components/schemas/Customer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     delete:
       summary: Delete Customer (Admin)
       operationId: deleteAdminCustomer
@@ -4469,6 +5306,85 @@ paths:
                   deleted:
                     type: boolean
                     example: true
+  /admin/customers/{id}/block:
+    post:
+      summary: Block Customer Account (Admin)
+      operationId: blockAdminCustomer
+      description: Marks customer `metadata.is_blocked = true`, rejecting subsequent authenticated customer API requests and OTP logins (`403`).
+      tags:
+      - Admin Customers
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  nullable: true
+      responses:
+        '200':
+          description: Customer blocked
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - customer
+                properties:
+                  customer:
+                    $ref: '#/components/schemas/Customer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/customers/{id}/unblock:
+    post:
+      summary: Unblock Customer Account (Admin)
+      operationId: unblockAdminCustomer
+      description: Clears customer block status (`metadata.is_blocked = false`).
+      tags:
+      - Admin Customers
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Customer unblocked
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - customer
+                properties:
+                  customer:
+                    $ref: '#/components/schemas/Customer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /store/me/wallet:
     get:
       summary: Get Customer Wallet Balance
@@ -5010,6 +5926,112 @@ paths:
                 properties:
                   message:
                     $ref: '#/components/schemas/TicketMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /store/support/attachments:
+    post:
+      summary: Upload Customer Support Ticket Attachment
+      operationId: storeUploadSupportAttachment
+      description: Securely validates magic bytes (JPG, PNG, WebP, PDF only; max 10MB; SVG/HTML/XML blocked) and stages an attachment owned by the authenticated customer. Returns an `attachment_id` to reference when creating tickets or messages.
+      tags:
+      - Store Tickets
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Customer ticket attachment uploaded and staged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketAttachmentUploadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /store/ticket-attachments:
+    post:
+      summary: Upload Customer Support Ticket Attachment (Alias)
+      operationId: storeUploadTicketAttachmentAlias
+      description: Alias for `POST /store/support/attachments`.
+      tags:
+      - Store Tickets
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Customer ticket attachment uploaded and staged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketAttachmentUploadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /store/ticket-attachments/{id}/download:
+    get:
+      summary: Download Customer Ticket Attachment
+      operationId: downloadStoreTicketAttachment
+      description: Streams a validated ticket attachment confined to private storage, enforcing ticket ownership and blocking customer access to admin internal-note attachments.
+      tags:
+      - Store Tickets
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Binary attachment download (`nosniff`)
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /store/ticket-categories:
     get:
       summary: List Ticket Categories
@@ -5105,6 +6127,36 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /admin/ticket-attachments/{id}/download:
+    get:
+      summary: Download Admin Ticket Attachment
+      operationId: downloadAdminTicketAttachment
+      description: "Streams a ticket attachment confined within the private ticket attachment directory (`X-Content-Type-Options: nosniff`)."
+      tags:
+      - Admin Tickets
+      security:
+      - bearerAuth: []
+      - cookieAuth: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Binary attachment download
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/tickets/{id}/messages:
     post:
       summary: Post Admin Reply to Ticket
@@ -6234,10 +7286,12 @@ paths:
     get:
       summary: Get Customer Order Invoice Data
       operationId: getStoreOrderInvoice
+      description: Strictly scoped to the authenticated customer owning the order (`order.customer_id === actor_id`).
       tags:
       - Store Invoices
       security:
       - bearerAuth: []
+      - cookieAuth: []
       parameters:
       - name: id
         in: path
@@ -6256,16 +7310,22 @@ paths:
                 properties:
                   invoice:
                     $ref: '#/components/schemas/Invoice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /store/orders/{id}/invoice/pdf:
     get:
       summary: Download Customer Order Invoice PDF
       operationId: downloadStoreOrderInvoicePdf
+      description: Strictly scoped to the authenticated customer owning the order (`order.customer_id === actor_id`).
       tags:
       - Store Invoices
       security:
       - bearerAuth: []
+      - cookieAuth: []
       parameters:
       - name: id
         in: path
@@ -6280,6 +7340,10 @@ paths:
               schema:
                 type: string
                 format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/invoices/{id}:
@@ -8739,6 +9803,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /admin/auth/logout:
     post:
       summary: Admin Logout
@@ -8873,6 +9939,7 @@ paths:
           - orders
           - inventory
           - support
+          - blog
       - name: is_active
         in: query
         schema:
@@ -8939,6 +10006,7 @@ paths:
                   - orders
                   - inventory
                   - support
+                  - blog
                   default: admin
                 is_active:
                   type: boolean
@@ -9039,6 +10107,7 @@ paths:
                   - orders
                   - inventory
                   - support
+                  - blog
                 is_active:
                   type: boolean
                 first_name:
@@ -9057,12 +10126,16 @@ paths:
                 properties:
                   user:
                     $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
     post:
       summary: Update Admin User (Medusa Alias)
       tags:
@@ -9224,6 +10297,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /store/returns/{id}:
     get:
       summary: Get Customer Return Request Details
@@ -9300,6 +10375,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /store/returns/{id}/cancel:
@@ -9330,6 +10407,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/returns:
@@ -9381,6 +10460,10 @@ paths:
                     type: integer
                   limit:
                     type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /admin/returns/{id}:
     get:
       summary: Get Return Request Details (Admin)
@@ -9405,6 +10488,12 @@ paths:
                 properties:
                   return:
                     $ref: '#/components/schemas/ReturnRequest'
+                  return_request:
+                    $ref: '#/components/schemas/ReturnRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/returns/{id}/approve:
@@ -9440,6 +10529,14 @@ paths:
                 properties:
                   return_request:
                     $ref: '#/components/schemas/ReturnRequest'
+                  return:
+                    $ref: '#/components/schemas/ReturnRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/returns/{id}/reject:
@@ -9478,6 +10575,14 @@ paths:
                 properties:
                   return_request:
                     $ref: '#/components/schemas/ReturnRequest'
+                  return:
+                    $ref: '#/components/schemas/ReturnRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/returns/{id}/receive:
@@ -9514,6 +10619,14 @@ paths:
                 properties:
                   return_request:
                     $ref: '#/components/schemas/ReturnRequest'
+                  return:
+                    $ref: '#/components/schemas/ReturnRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/returns/{id}/inspect:
@@ -9558,6 +10671,14 @@ paths:
                 properties:
                   return_request:
                     $ref: '#/components/schemas/ReturnRequest'
+                  return:
+                    $ref: '#/components/schemas/ReturnRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /admin/returns/{id}/refund:
@@ -9586,7 +10707,8 @@ paths:
               properties:
                 amount_irr:
                   type: number
-                  minimum: 0
+                  minimum: 1
+                  description: Refund amount in IRR (must be > 0 and <= order total).
                 reference_id:
                   type: string
                 note:
@@ -9602,6 +10724,14 @@ paths:
                 properties:
                   return_request:
                     $ref: '#/components/schemas/ReturnRequest'
+                  return:
+                    $ref: '#/components/schemas/ReturnRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 components:
@@ -9637,6 +10767,31 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     NotFound:
       description: Requested resource was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Conflict (e.g. insufficient atomic inventory or duplicate conflicting resource).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limit exceeded; inspect `Retry-After` header before retrying.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+        X-RateLimit-Limit:
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          schema:
+            type: integer
+        X-RateLimit-Reset:
+          schema:
+            type: integer
       content:
         application/json:
           schema:
@@ -10979,6 +12134,14 @@ components:
           type: string
         phone:
           type: string
+        metadata:
+          type: object
+          additionalProperties: true
+          nullable: true
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerAddress'
     CustomerAddress:
       type: object
       required:
@@ -11724,6 +12887,7 @@ components:
           - orders
           - inventory
           - support
+          - blog
         permissions:
           type: array
           items:
@@ -12040,3 +13204,109 @@ components:
           type: integer
         offset:
           type: integer
+    AdminShippingOption:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        price_type:
+          type: string
+          enum:
+          - flat
+          - calculated
+        amount_irr:
+          type: number
+          nullable: true
+        estimated_days:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        is_active:
+          type: boolean
+        is_return:
+          type: boolean
+        service_zone_id:
+          type: string
+        shipping_profile_id:
+          type: string
+        provider_id:
+          type: string
+        prices:
+          type: array
+          items:
+            type: object
+        rules:
+          type: array
+          items:
+            type: object
+        metadata:
+          type: object
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TicketAttachmentUploadResponse:
+      type: object
+      required:
+      - attachment_id
+      - original_filename
+      - mime_type
+      - file_size
+      properties:
+        attachment_id:
+          type: string
+        original_filename:
+          type: string
+        mime_type:
+          type: string
+          enum:
+          - image/jpeg
+          - image/png
+          - image/webp
+          - application/pdf
+        file_size:
+          type: integer
+        attachment:
+          type: object
+          properties:
+            attachment_id:
+              type: string
+            original_filename:
+              type: string
+            mime_type:
+              type: string
+            file_size:
+              type: integer
+    OrderPaymentInquireResponse:
+      type: object
+      required:
+      - order_id
+      - paid
+      properties:
+        order_id:
+          type: string
+        payment_id:
+          type: string
+          nullable: true
+        status:
+          type: string
+        gateway_status:
+          type: integer
+          nullable: true
+        amount_irr:
+          type: number
+        reference:
+          type: string
+          nullable: true
+        track_id:
+          type: string
+          nullable: true
+        paid:
+          type: boolean

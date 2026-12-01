@@ -90,7 +90,7 @@ export const confirmInventoryStep = createStep(
 
     if (inventoryCoverage.some((hasCoverage) => !hasCoverage)) {
       throw new MedusaError(
-        MedusaError.Types.NOT_ALLOWED,
+        MedusaError.Types.CONFLICT,
         `Some variant does not have the required inventory`,
         MedusaError.Codes.INSUFFICIENT_INVENTORY
       )

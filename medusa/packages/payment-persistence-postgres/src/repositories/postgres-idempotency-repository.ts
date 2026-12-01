@@ -53,6 +53,29 @@ export class PostgresIdempotencyRepository implements IdempotencyRepository, Ide
               },
             );
           }
+          if (existing.status === IdempotencyStatus.FAILED) {
+            await this.delete(record.scope, record.key);
+            const retryRes = await this.executor.query(
+              `
+                INSERT INTO idempotency_records (
+                  id, scope, key, request_hash, status, result, created_at, updated_at, expires_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                RETURNING *
+              `,
+              [
+                record.id,
+                record.scope,
+                record.key,
+                record.requestHash,
+                record.status,
+                record.result ? JSON.stringify(record.result) : null,
+                record.createdAt,
+                record.updatedAt,
+                record.expiresAt ?? null,
+              ],
+            );
+            return this.mapRowToEntity(retryRes.rows[0] as Record<string, unknown>);
+          }
           return existing;
         }
       }

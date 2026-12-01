@@ -3,7 +3,10 @@ import {
   MedusaResponse,
 } from "@medusajs/framework/http"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
-import { formatReturnRequest } from "../../../../store/returns/helpers"
+import {
+  assertReturnTransition,
+  formatReturnRequest,
+} from "../../../../store/returns/helpers"
 import { AdminApproveReturnType } from "../../validators"
 
 export const POST = async (
@@ -24,6 +27,8 @@ export const POST = async (
     )
   }
 
+  assertReturnTransition(ret, ["requested"], "approve")
+
   const updated = await orderService.updateReturns({
     id: ret.id,
     metadata: {
@@ -35,5 +40,10 @@ export const POST = async (
     },
   })
 
-  return res.json({ return_request: formatReturnRequest(updated) })
+  const formatted = formatReturnRequest({
+    ...updated,
+    items: updated?.items ?? ret.items,
+    order: updated?.order ?? ret.order,
+  })
+  return res.json({ return_request: formatted, return: formatted })
 }

@@ -65,6 +65,62 @@ export function refineIranianAddress<T extends z.ZodTypeAny>(schema: T) {
   })
 }
 
+/**
+ * Partial update refinement for Iranian addresses: validates `postal_code`, `phone`,
+ * and `metadata.national_code` only for fields present in the partial payload.
+ */
+export function refineIranianAddressPartial<T extends z.ZodTypeAny>(schema: T) {
+  return schema.superRefine((data: any, ctx: z.RefinementCtx) => {
+    if (!data || typeof data !== "object") {
+      return
+    }
+    const isIran =
+      data.country_code === undefined ||
+      data.country_code === null ||
+      String(data.country_code).toLowerCase() === "ir"
+    if (!isIran) {
+      return
+    }
+    if (
+      data.postal_code !== undefined &&
+      data.postal_code !== null &&
+      !/^\d{10}$/.test(String(data.postal_code))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Iranian postal_code must be exactly 10 digits",
+        path: ["postal_code"],
+      })
+    }
+    if (
+      data.phone !== undefined &&
+      data.phone !== null &&
+      !/^(\+98|0)?9\d{9}$/.test(String(data.phone).replace(/\s+/g, ""))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Iranian phone number must be a valid 11-digit mobile number (e.g. 09123456789)",
+        path: ["phone"],
+      })
+    }
+    const nationalCode = data.metadata?.national_code
+    if (
+      nationalCode !== undefined &&
+      nationalCode !== null &&
+      String(nationalCode).trim() !== "" &&
+      !isValidIranianNationalCode(String(nationalCode).trim())
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Iranian national_code in metadata must be a valid 10-digit code when provided",
+        path: ["metadata", "national_code"],
+      })
+    }
+  })
+}
+
 export const AddressPayloadInner = z
   .object({
     first_name: z.string().nullish(),

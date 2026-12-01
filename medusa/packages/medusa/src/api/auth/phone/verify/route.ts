@@ -11,8 +11,76 @@ import {
 import { createCustomerAccountWorkflow } from "@medusajs/core-flows"
 import { normalizePhoneNumber } from "@medusajs/notification-sms"
 import { generateJwtTokenForAuthIdentity } from "../../utils/generate-jwt-token"
-import { isSkipOtpEnabled, memoryOtpStore } from "../send-otp/route"
+import {
+  isSkipOtpEnabled,
+  memoryOtpAttemptStore,
+  memoryOtpStore,
+} from "../send-otp/route"
 import { VerifyOtpRequestType } from "../validators"
+
+const MAX_OTP_VERIFY_ATTEMPTS = 5
+
+async function recordFailedOtpAttempt(
+  req: MedusaRequest<VerifyOtpRequestType>,
+  cacheKey: string,
+  attemptCacheKey: string
+): Promise<number> {
+  const ttlSeconds = 300
+  let attempts = 0
+
+  try {
+    const cacheService = req.scope?.resolve<any>(Modules.CACHE)
+    if (cacheService && typeof cacheService.get === "function") {
+      const existing = await cacheService.get(attemptCacheKey).catch(() => null)
+      attempts = Number(existing?.count ?? existing ?? 0) + 1
+      await cacheService.set?.(attemptCacheKey, { count: attempts }, ttlSeconds)
+    }
+  } catch {
+    // Fallback to memory attempt tracking
+  }
+
+  if (attempts === 0) {
+    const mem = memoryOtpAttemptStore.get(attemptCacheKey)
+    const base = mem && mem.expiresAt > Date.now() ? mem.count : 0
+    attempts = base + 1
+    memoryOtpAttemptStore.set(attemptCacheKey, {
+      count: attempts,
+      expiresAt: Date.now() + ttlSeconds * 1000,
+    })
+  }
+
+  if (attempts >= MAX_OTP_VERIFY_ATTEMPTS) {
+    try {
+      const cacheService = req.scope?.resolve<any>(Modules.CACHE)
+      await cacheService?.invalidate?.(cacheKey)
+      await cacheService?.invalidate?.(attemptCacheKey)
+    } catch {
+      // Ignore cache cleanup errors
+    }
+    memoryOtpStore.delete(cacheKey)
+    memoryOtpAttemptStore.delete(attemptCacheKey)
+  }
+
+  return attempts
+}
+
+async function clearOtpState(
+  req: MedusaRequest<VerifyOtpRequestType>,
+  cacheKey: string,
+  attemptCacheKey: string
+): Promise<void> {
+  try {
+    const cacheService = req.scope?.resolve<any>(Modules.CACHE)
+    if (cacheService && typeof cacheService.invalidate === "function") {
+      await cacheService.invalidate(cacheKey)
+      await cacheService.invalidate(attemptCacheKey)
+    }
+  } catch {
+    // ignore
+  }
+  memoryOtpStore.delete(cacheKey)
+  memoryOtpAttemptStore.delete(attemptCacheKey)
+}
 
 export const POST = async (
   req: MedusaRequest<VerifyOtpRequestType>,
@@ -40,6 +108,7 @@ export const POST = async (
   const isDevBypass = skipOtp && cleanCode === "00000"
 
   const cacheKey = `otp:phone:${normalizedPhone}`
+  const attemptCacheKey = `otp:attempts:${normalizedPhone}`
   let storedCode: string | undefined
 
   // Retrieve code from Cache service or memory store fallback
@@ -66,6 +135,17 @@ export const POST = async (
 
   if (!isDevBypass) {
     if (!storedCode || storedCode !== cleanCode) {
+      const attempts = storedCode
+        ? await recordFailedOtpAttempt(req, cacheKey, attemptCacheKey)
+        : 0
+      if (attempts >= MAX_OTP_VERIFY_ATTEMPTS) {
+        return res.status(429).json({
+          type: "too_many_requests",
+          code: "otp_attempts_exceeded",
+          message:
+            "تعداد تلاش‌های ناموفق بیش از حد مجاز بود و کد منقضی شد. لطفاً کد جدید دریافت کنید.",
+        })
+      }
       throw new MedusaError(
         MedusaError.Types.INVALID_DATA,
         "Invalid or expired OTP code"
@@ -73,16 +153,8 @@ export const POST = async (
     }
   }
 
-  // Clear OTP code from cache / store after verification
-  try {
-    const cacheService = req.scope.resolve<any>(Modules.CACHE)
-    if (cacheService && typeof cacheService.invalidate === "function") {
-      await cacheService.invalidate(cacheKey)
-    }
-  } catch {
-    // ignore
-  }
-  memoryOtpStore.delete(cacheKey)
+  // Clear OTP code and attempt counters from cache / store after verification
+  await clearOtpState(req, cacheKey, attemptCacheKey)
 
   // Search for existing Customer by phone
   const query = req.scope.resolve(ContainerRegistrationKeys.QUERY)
@@ -97,6 +169,13 @@ export const POST = async (
   })
 
   let customer = customers?.[0]
+  if (customer?.metadata?.is_blocked === true) {
+    return res.status(403).json({
+      type: "forbidden",
+      code: "account_blocked",
+      message: "حساب کاربری شما مسدود شده است.",
+    })
+  }
   const authModule: IAuthModuleService = req.scope.resolve(Modules.AUTH)
 
   // Find or create AuthIdentity associated with this phone number
@@ -187,7 +266,7 @@ export const POST = async (
     }
   )
 
-  res.status(200).json({
+  return res.status(200).json({
     token,
     customer,
   })

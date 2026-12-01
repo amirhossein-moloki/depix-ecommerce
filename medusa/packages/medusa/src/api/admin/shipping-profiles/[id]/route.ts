@@ -57,7 +57,7 @@ export const POST = async (
   const { id } = req.params
 
   await updateShippingProfilesWorkflow(req.scope).run({
-    input: { selector: { id }, update: req.body },
+    input: { selector: { id }, update: req.validatedBody },
   })
 
   const shippingProfile = await refetchShippingProfile(

@@ -9,6 +9,7 @@ export type AddTicketMessageStepInput = {
   message: string
   is_internal_note?: boolean
   attachments?: AttachmentInput[]
+  metadata?: Record<string, unknown> | null
 }
 
 export const addTicketMessageStepId = "add-ticket-message-step"
@@ -23,6 +24,7 @@ export const addTicketMessageStep = createStep(
       message,
       is_internal_note = false,
       attachments = [],
+      metadata,
     } = input
 
     // Message validation
@@ -125,6 +127,7 @@ export const addTicketMessageStep = createStep(
         sender_type,
         message: trimmedMessage,
         is_internal_note,
+        ...(metadata !== undefined ? { metadata } : {}),
       },
     ])
 

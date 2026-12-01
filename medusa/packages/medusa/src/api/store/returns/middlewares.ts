@@ -3,6 +3,7 @@ import {
   validateAndTransformQuery,
 } from "@medusajs/framework"
 import { authenticate, MiddlewareRoute } from "@medusajs/framework/http"
+import { rejectBlockedCustomer } from "../../utils/reject-blocked-customer"
 import * as QueryConfig from "./query-config"
 import {
   ReturnsParams,
@@ -16,6 +17,7 @@ export const storeReturnsRoutesMiddlewares: MiddlewareRoute[] = [
     matcher: "/store/returns",
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformQuery(
         ReturnsParams,
         QueryConfig.retrieveTransformQueryConfig
@@ -26,9 +28,8 @@ export const storeReturnsRoutesMiddlewares: MiddlewareRoute[] = [
     method: ["POST"],
     matcher: "/store/returns",
     middlewares: [
-      authenticate("customer", ["session", "bearer"], {
-        allowUnauthenticated: true,
-      }),
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformBody(StorePostReturnsReqSchema),
       validateAndTransformQuery(
         ReturnsParams,
@@ -39,19 +40,26 @@ export const storeReturnsRoutesMiddlewares: MiddlewareRoute[] = [
   {
     method: ["GET"],
     matcher: "/store/returns/:id",
-    middlewares: [authenticate("customer", ["session", "bearer"])],
+    middlewares: [
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
+    ],
   },
   {
     method: ["POST"],
     matcher: "/store/returns/:id/shipment",
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformBody(StoreReturnShipmentSchema),
     ],
   },
   {
     method: ["POST"],
     matcher: "/store/returns/:id/cancel",
-    middlewares: [authenticate("customer", ["session", "bearer"])],
+    middlewares: [
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
+    ],
   },
 ]

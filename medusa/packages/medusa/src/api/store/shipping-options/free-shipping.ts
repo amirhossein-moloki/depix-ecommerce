@@ -1,6 +1,7 @@
 import { MedusaContainer } from "@medusajs/framework/types"
 import {
   ContainerRegistrationKeys,
+  MedusaError,
   Modules,
   remoteQueryObjectFromString,
 } from "@medusajs/framework/utils"
@@ -11,6 +12,31 @@ export interface FreeShippingStatus {
   rule_title: string | null
   min_purchase_amount_irr: number | null
   remaining_amount_irr: number | null
+}
+
+const TABRIZ_CITY_CODE = 128
+
+export function isTabrizShippingAddress(address: any): boolean {
+  if (!address || typeof address !== "object") {
+    return false
+  }
+  const cityCode = Number(address?.metadata?.city_code ?? address?.city_code)
+  if (Number.isFinite(cityCode) && cityCode > 0) {
+    return cityCode === TABRIZ_CITY_CODE
+  }
+  const rawCity = String(address?.city || "")
+    .trim()
+    .toLowerCase()
+  if (!rawCity) {
+    return false
+  }
+  return (
+    rawCity === "تبریز" ||
+    rawCity === "تبريز" ||
+    rawCity === "tabriz" ||
+    rawCity.includes("تبریز") ||
+    rawCity.includes("tabriz")
+  )
 }
 
 function isRuleTimeActive(rule: any, now: number): boolean {
@@ -186,7 +212,11 @@ async function loadCartForFreeShipping(
 export async function getActiveFreeShippingStatus(
   scope: MedusaContainer,
   cartOrId?: string | any
-): Promise<{ status: FreeShippingStatus; activeRules: any[] }> {
+): Promise<{
+  status: FreeShippingStatus
+  activeRules: any[]
+  eligibleRule: any | null
+}> {
   const emptyStatus: FreeShippingStatus = {
     has_active_rule: false,
     is_eligible: false,
@@ -198,7 +228,7 @@ export async function getActiveFreeShippingStatus(
   try {
     const promotionService = scope.resolve<any>(Modules.PROMOTION)
     if (!promotionService?.listFreeShippingRules) {
-      return { status: emptyStatus, activeRules: [] }
+      return { status: emptyStatus, activeRules: [], eligibleRule: null }
     }
 
     const rules = await promotionService.listFreeShippingRules({ is_active: true })
@@ -208,7 +238,7 @@ export async function getActiveFreeShippingStatus(
     )
 
     if (activeRules.length === 0) {
-      return { status: emptyStatus, activeRules: [] }
+      return { status: emptyStatus, activeRules: [], eligibleRule: null }
     }
 
     const cart = await loadCartForFreeShipping(scope, cartOrId)
@@ -288,9 +318,10 @@ export async function getActiveFreeShippingStatus(
         remaining_amount_irr: remainingAmountIrr,
       },
       activeRules,
+      eligibleRule: eligibleRule ?? null,
     }
   } catch {
-    return { status: emptyStatus, activeRules: [] }
+    return { status: emptyStatus, activeRules: [], eligibleRule: null }
   }
 }
 
@@ -306,4 +337,252 @@ export async function isCartEligibleForFreeShipping(
   }
   const { status } = await getActiveFreeShippingStatus(scope, cartOrId)
   return status.is_eligible
+}
+
+/**
+ * Re-evaluates existing cart shipping methods after cart mutations or before payment initiation
+ * so free-shipping discounts, original shipping costs, and Tabriz city restrictions stay consistent.
+ */
+export async function recalculateCartShippingAndFreeShipping(
+  scope: MedusaContainer,
+  cartId: string,
+  options: { strictTabrizAddress?: boolean } = {}
+): Promise<boolean> {
+  if (!cartId) {
+    return false
+  }
+
+  let cartService: any = null
+  try {
+    cartService = scope.resolve<any>(Modules.CART)
+  } catch {
+    cartService = null
+  }
+  if (!cartService?.retrieveCart) {
+    return false
+  }
+
+  const cart = await cartService
+    .retrieveCart(cartId, {
+      relations: [
+        "items",
+        "items.adjustments",
+        "shipping_address",
+        "shipping_methods",
+      ],
+    })
+    .catch(() =>
+      cartService
+        .retrieveCart(cartId, {
+          relations: ["items", "shipping_address", "shipping_methods"],
+        })
+        .catch(() => null)
+    )
+
+  if (!cart || cart.completed_at) {
+    return false
+  }
+
+  const methods: any[] = Array.isArray(cart.shipping_methods)
+    ? cart.shipping_methods
+    : []
+  if (methods.length === 0) {
+    return false
+  }
+
+  let mutated = false
+
+  for (const sm of methods) {
+    const code = String(
+      sm?.data?.code ?? sm?.metadata?.code ?? sm?.shipping_option_id ?? ""
+    )
+      .trim()
+      .toLowerCase()
+
+    if (code === "tabriz_courier") {
+      const hasAddressCity = Boolean(
+        cart.shipping_address?.city ||
+          cart.shipping_address?.metadata?.city_code
+      )
+      if (!isTabrizShippingAddress(cart.shipping_address)) {
+        if (options.strictTabrizAddress) {
+          throw new MedusaError(
+            MedusaError.Types.INVALID_DATA,
+            "ارسال پیک داخل شهر تبریز فقط برای آدرس‌های شهر تبریز مجاز است."
+          )
+        }
+        if (hasAddressCity && typeof cartService.deleteShippingMethods === "function") {
+          await cartService.deleteShippingMethods([sm.id]).catch(() => undefined)
+          mutated = true
+        }
+      }
+    }
+  }
+
+  const { status, eligibleRule } = await getActiveFreeShippingStatus(
+    scope,
+    cartId
+  )
+  const isEligible = Boolean(status.is_eligible)
+  const eligibleRuleId = eligibleRule?.id ? String(eligibleRule.id) : null
+  const updates: Array<{
+    id: string
+    amount: number
+    data: Record<string, unknown>
+  }> = []
+
+  for (const sm of methods) {
+    if (!sm?.id) continue
+    const code = String(
+      sm?.data?.code ?? sm?.metadata?.code ?? sm?.shipping_option_id ?? ""
+    )
+      .trim()
+      .toLowerCase()
+
+    if (code === "tabriz_courier") {
+      continue
+    }
+
+    const currentAmount = Number(sm.amount ?? sm.raw_amount ?? 0)
+    const smData = (sm.data ?? {}) as Record<string, unknown>
+
+    if (code === "postex_post") {
+      const baseQuoted = Number(smData.quoted_amount_irr ?? currentAmount)
+      if (!Number.isFinite(baseQuoted) || baseQuoted < 0) {
+        continue
+      }
+      const nextAmount = isEligible ? 0 : Math.round(baseQuoted)
+      const prevFreeFlag = Boolean(smData.is_free_shipping)
+      if (
+        currentAmount !== nextAmount ||
+        prevFreeFlag !== isEligible ||
+        (isEligible && smData.free_shipping_rule_id !== eligibleRuleId)
+      ) {
+        updates.push({
+          id: sm.id,
+          amount: nextAmount,
+          data: {
+            ...smData,
+            quoted_amount_irr: Math.round(baseQuoted),
+            is_free_shipping: isEligible,
+            free_shipping_rule_id: isEligible ? eligibleRuleId : null,
+          },
+        })
+      }
+    } else {
+      const baseStandard = Number(
+        smData.original_amount_irr !== undefined
+          ? smData.original_amount_irr
+          : currentAmount
+      )
+      if (!Number.isFinite(baseStandard) || baseStandard < 0) {
+        continue
+      }
+      const nextAmount = isEligible ? 0 : Math.round(baseStandard)
+      const prevFreeFlag = Boolean(smData.is_free_shipping)
+      if (
+        (isEligible &&
+          (currentAmount !== 0 ||
+            !prevFreeFlag ||
+            smData.free_shipping_rule_id !== eligibleRuleId)) ||
+        (!isEligible && prevFreeFlag)
+      ) {
+        updates.push({
+          id: sm.id,
+          amount: nextAmount,
+          data: {
+            ...smData,
+            original_amount_irr: Math.round(baseStandard),
+            is_free_shipping: isEligible,
+            free_shipping_rule_id: isEligible ? eligibleRuleId : null,
+          },
+        })
+      }
+    }
+  }
+
+  if (
+    updates.length > 0 &&
+    typeof cartService.updateShippingMethods === "function"
+  ) {
+    await cartService.updateShippingMethods(updates)
+    mutated = true
+  }
+
+  if (
+    typeof cartService.updateCarts === "function" &&
+    ((isEligible && cart.metadata?.free_shipping_rule_id !== eligibleRuleId) ||
+      (!isEligible && cart.metadata?.free_shipping_rule_id))
+  ) {
+    await cartService
+      .updateCarts(cartId, {
+        metadata: {
+          ...(cart.metadata ?? {}),
+          free_shipping_rule_id: isEligible ? eligibleRuleId : null,
+          free_shipping_applied: isEligible,
+        },
+      })
+      .catch(() => undefined)
+    mutated = true
+  }
+
+  return mutated
+}
+
+/**
+ * Idempotently increments `FreeShippingRule.used_count` when an order completes
+ * with an active free-shipping rule.
+ */
+export async function incrementFreeShippingRuleUsage(
+  scope: MedusaContainer,
+  orderId: string,
+  ruleId?: string | null
+): Promise<void> {
+  if (!orderId || !ruleId) {
+    return
+  }
+
+  let promotionService: any = null
+  let orderService: any = null
+  try {
+    promotionService = scope.resolve<any>(Modules.PROMOTION)
+    orderService = scope.resolve<any>(Modules.ORDER)
+  } catch {
+    return
+  }
+
+  if (typeof promotionService?.updateFreeShippingRules !== "function") {
+    return
+  }
+
+  const order = await orderService?.retrieveOrder?.(orderId).catch(() => null)
+  if (order?.metadata?.free_shipping_usage_recorded) {
+    return
+  }
+
+  const rules = await promotionService
+    .listFreeShippingRules?.({ id: ruleId })
+    .catch(() => [])
+  const rule = Array.isArray(rules) ? rules[0] : null
+  if (!rule) {
+    return
+  }
+
+  const nextUsedCount = Math.max(0, Number(rule.used_count ?? 0)) + 1
+  await promotionService.updateFreeShippingRules({
+    id: rule.id,
+    used_count: nextUsedCount,
+  })
+
+  if (order && typeof orderService?.updateOrders === "function") {
+    await orderService
+      .updateOrders(orderId, {
+        metadata: {
+          ...(order.metadata ?? {}),
+          free_shipping_usage_recorded: true,
+          free_shipping_rule_id: rule.id,
+        },
+      })
+      .catch(() => undefined)
+  }
 }

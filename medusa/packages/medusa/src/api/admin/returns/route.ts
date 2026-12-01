@@ -59,7 +59,8 @@ export const GET = async (
     fields: req.queryConfig.fields,
   })
 
-  const { rows: allReturns = [] } = await remoteQuery(queryObject)
+  const raw = await remoteQuery(queryObject)
+  const allReturns = Array.isArray(raw) ? raw : (raw?.rows ?? [])
   const allowedStatuses = statusFilter
     ? Array.isArray(statusFilter)
       ? statusFilter

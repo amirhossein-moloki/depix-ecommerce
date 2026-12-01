@@ -80,8 +80,8 @@ describe("Store Order Invoice API", () => {
 
     const res: any = {}
 
-    await expect(getOrderInvoice(req, res)).rejects.toThrow("Invoice not found for order order_1")
-    await expect(getOrderInvoicePdf(req, res)).rejects.toThrow("Invoice not found for order order_1")
+    await expect(getOrderInvoice(req, res)).rejects.toThrow("Authentication required")
+    await expect(getOrderInvoicePdf(req, res)).rejects.toThrow("Authentication required")
   })
 
   it("should return PDF buffer with correct headers", async () => {

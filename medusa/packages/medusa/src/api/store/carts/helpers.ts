@@ -16,6 +16,48 @@ import {
   isPromotionRecordActive,
 } from "../../admin/promotions/reconcile-carts"
 
+const PROTECTED_CART_METADATA_KEYS = new Set([
+  "payment_session",
+  "shipping_method_code",
+  "shipping_payment_type",
+  "shipping_note",
+  "financial_snapshot",
+  "free_shipping_rule_id",
+  "free_shipping_applied",
+])
+
+/**
+ * Strips server-controlled payment, shipping, and financial keys from client-supplied
+ * `cart.metadata` while preserving existing server-managed values on updates.
+ */
+export function sanitizeClientCartMetadata(
+  incoming: unknown,
+  existing?: Record<string, unknown> | null
+): Record<string, unknown> | undefined {
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+    return undefined
+  }
+
+  const sanitized: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(
+    incoming as Record<string, unknown>
+  )) {
+    if (!PROTECTED_CART_METADATA_KEYS.has(key)) {
+      sanitized[key] = value
+    }
+  }
+
+  if (existing && typeof existing === "object") {
+    for (const protectedKey of PROTECTED_CART_METADATA_KEYS) {
+      if (existing[protectedKey] !== undefined) {
+        sanitized[protectedKey] = existing[protectedKey]
+      }
+    }
+  }
+
+  return sanitized
+}
+
 /**
  * Attaches an authenticated customer to a guest cart if the cart has not already been claimed or completed.
  */
@@ -352,18 +394,36 @@ export const refetchCart = async (
   scope: MedusaContainer,
   fields: string[]
 ) => {
-  const remoteQuery = scope.resolve(ContainerRegistrationKeys.REMOTE_QUERY)
   const sanitizedFields = Array.isArray(fields)
     ? fields.filter((field) => !VIRTUAL_CART_FIELDS.has(field))
     : fields
 
-  const queryObject = remoteQueryObjectFromString({
-    entryPoint: "cart",
-    variables: { filters: { id } },
-    fields: sanitizedFields,
-  })
+  let cart: any
+  let remoteQuery: any = null
+  try {
+    remoteQuery = scope.resolve(ContainerRegistrationKeys.REMOTE_QUERY)
+  } catch {
+    remoteQuery = null
+  }
 
-  const [cart] = await remoteQuery(queryObject)
+  if (remoteQuery) {
+    const queryObject = remoteQueryObjectFromString({
+      entryPoint: "cart",
+      variables: { filters: { id } },
+      fields: sanitizedFields,
+    })
+
+    const rows = await remoteQuery(queryObject)
+    cart = Array.isArray(rows) ? rows[0] : rows?.rows?.[0]
+  } else {
+    const query = scope.resolve(ContainerRegistrationKeys.QUERY)
+    const result = await query.graph({
+      entity: "cart",
+      filters: { id },
+      fields: sanitizedFields,
+    })
+    cart = result?.data?.[0]
+  }
 
   if (!cart) {
     throw new MedusaError(

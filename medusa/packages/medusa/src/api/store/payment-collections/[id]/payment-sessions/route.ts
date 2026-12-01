@@ -14,13 +14,30 @@ export const POST = async (
   res: MedusaResponse<HttpTypes.StorePaymentCollectionResponse>
 ) => {
   const collectionId = req.params.id
-  const { provider_id, data } = req.body
+  const validated = (req.validatedBody ?? req.body ?? {}) as {
+    provider_id: string
+    data?: Record<string, unknown>
+  }
+  const { provider_id, data } = validated
+
+  // Strip client-spoofable financial or wallet identity fields from session data
+  const sanitizedData: Record<string, unknown> = {}
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    for (const [k, v] of Object.entries(data)) {
+      if (k !== "amount" && k !== "wallet_id" && k !== "customer_id") {
+        sanitizedData[k] = v
+      }
+    }
+  }
+  if (req.auth_context?.actor_id) {
+    sanitizedData.customer_id = req.auth_context.actor_id
+  }
 
   const workflowInput = {
     payment_collection_id: collectionId,
-    provider_id: provider_id,
+    provider_id,
     customer_id: req.auth_context?.actor_id,
-    data,
+    data: sanitizedData,
   }
 
   await createPaymentSessionsWorkflow(req.scope).run({

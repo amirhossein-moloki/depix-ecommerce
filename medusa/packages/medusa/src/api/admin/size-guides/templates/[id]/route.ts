@@ -88,11 +88,11 @@ export const DELETE = async (
   }
 
   // Safety check: check if any ProductSizeGuide references this template
-  const [referenced] = await sizeGuideService
+  const referenced = await sizeGuideService
     .listProductSizeGuides({ source_template_id: existing.id })
-    .catch(() => [[], 0])
+    .catch(() => [])
 
-  if (referenced && referenced.length > 0) {
+  if (Array.isArray(referenced) && referenced.length > 0) {
     throw new MedusaError(
       MedusaError.Types.INVALID_DATA,
       `Cannot delete size guide template '${existing.name}' because it is assigned to ${referenced.length} product(s). Deactivate it instead.`

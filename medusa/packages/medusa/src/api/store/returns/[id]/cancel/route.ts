@@ -2,7 +2,7 @@ import {
   AuthenticatedMedusaRequest,
   MedusaResponse,
 } from "@medusajs/framework/http"
-import { MedusaError, Modules } from "@medusajs/framework/utils"
+import { MedusaError, Modules, ReturnStatus } from "@medusajs/framework/utils"
 import { formatReturnRequest } from "../../helpers"
 
 export const POST = async (
@@ -30,7 +30,7 @@ export const POST = async (
   }
 
   const formatted = formatReturnRequest(ret)
-  if (formatted.customer_id && formatted.customer_id !== customerId) {
+  if (!formatted.customer_id || formatted.customer_id !== customerId) {
     return res.status(403).json({
       type: "forbidden",
       message: "You do not have permission to cancel this return request.",
@@ -46,6 +46,7 @@ export const POST = async (
 
   const updated = await orderService.updateReturns({
     id: ret.id,
+    status: ReturnStatus.CANCELED,
     canceled_at: new Date(),
     metadata: {
       ...(ret.metadata ?? {}),
@@ -53,5 +54,11 @@ export const POST = async (
     },
   })
 
-  return res.json({ return_request: formatReturnRequest(updated) })
+  return res.json({
+    return_request: formatReturnRequest({
+      ...updated,
+      items: updated?.items ?? ret.items,
+      order: updated?.order ?? ret.order,
+    }),
+  })
 }

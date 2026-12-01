@@ -3,6 +3,7 @@ import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { HttpTypes } from "@medusajs/framework/types"
 import { Modules, PromotionActions } from "@medusajs/framework/utils"
 import { refetchCart } from "../../../helpers"
+import { recalculateCartShippingAndFreeShipping } from "../../../../shipping-options/free-shipping"
 
 export const DELETE = async (
   req: MedusaRequest<{}, HttpTypes.SelectParams>,
@@ -21,6 +22,8 @@ export const DELETE = async (
       force_refresh_payment_collection: true,
     },
   })
+
+  await recalculateCartShippingAndFreeShipping(req.scope, req.params.id)
 
   const cart = await refetchCart(
     req.params.id,

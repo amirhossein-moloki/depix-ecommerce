@@ -162,7 +162,18 @@ export class ZibalGateway
         );
       }
 
-      if (request.amount !== undefined && response.amount !== undefined) {
+      if (request.amount !== undefined) {
+        if (
+          response.amount === undefined ||
+          response.amount === null ||
+          !Number.isFinite(Number(response.amount))
+        ) {
+          throw new ValidationError('Zibal verified amount is missing from verify response', {
+            gatewayId: this.id,
+            expectedAmount: request.amount,
+          });
+        }
+
         const expectedAmount = request.currency
           ? toZibalRialAmount(request.amount, request.currency)
           : request.amount;
@@ -204,6 +215,18 @@ export class ZibalGateway
           this.id,
           'Zibal inquiry payment failed',
         );
+      }
+
+      if (
+        response.status === 1 &&
+        (response.amount === undefined ||
+          response.amount === null ||
+          !Number.isFinite(Number(response.amount)))
+      ) {
+        throw new ValidationError('Zibal inquired amount is missing for paid transaction', {
+          gatewayId: this.id,
+          trackId,
+        });
       }
 
       return ZibalResponseMapper.mapInquiryResponse(response, String(trackId));

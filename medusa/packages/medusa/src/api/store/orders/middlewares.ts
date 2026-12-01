@@ -4,6 +4,7 @@ import {
   validateAndTransformBody,
 } from "@medusajs/framework/http"
 import { authenticate } from "../../../utils/middlewares/authenticate-middleware"
+import { rejectBlockedCustomer } from "../../utils/reject-blocked-customer"
 import * as QueryConfig from "./query-config"
 import {
   StoreAcceptOrderTransfer,
@@ -20,6 +21,7 @@ export const storeOrderRoutesMiddlewares: MiddlewareRoute[] = [
     matcher: "/store/orders",
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformQuery(
         StoreGetOrdersParams,
         QueryConfig.listTransformQueryConfig
@@ -30,24 +32,32 @@ export const storeOrderRoutesMiddlewares: MiddlewareRoute[] = [
     method: ["GET"],
     matcher: "/store/orders/:id/invoice",
     middlewares: [
-      authenticate("customer", ["session", "bearer"], {
-        allowUnauthenticated: true,
-      }),
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
     ],
   },
   {
     method: ["GET"],
     matcher: "/store/orders/:id/invoice/pdf",
     middlewares: [
-      authenticate("customer", ["session", "bearer"], {
-        allowUnauthenticated: true,
-      }),
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
+    ],
+  },
+  {
+    method: ["GET", "POST"],
+    matcher: "/store/orders/:id/payment-inquire",
+    middlewares: [
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
     ],
   },
   {
     method: ["GET"],
     matcher: "/store/orders/:id",
     middlewares: [
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformQuery(
         StoreGetOrderParams,
         QueryConfig.retrieveTransformQueryConfig
@@ -59,6 +69,7 @@ export const storeOrderRoutesMiddlewares: MiddlewareRoute[] = [
     matcher: "/store/orders/:id/cancel",
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformBody(StoreCancelOrder),
       validateAndTransformQuery(
         StoreGetOrderParams,
@@ -71,6 +82,7 @@ export const storeOrderRoutesMiddlewares: MiddlewareRoute[] = [
     matcher: "/store/orders/:id/transfer/request",
     middlewares: [
       authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
       validateAndTransformBody(StoreRequestOrderTransfer),
       validateAndTransformQuery(
         StoreGetOrderParams,

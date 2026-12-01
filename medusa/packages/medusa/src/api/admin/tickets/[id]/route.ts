@@ -32,7 +32,7 @@ export const GET = async (
     new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
   const sortedMessages = [...(ticket.messages || [])]
     .sort(byCreatedAtAsc)
-    .map(formatTicketMessage)
+    .map((m: any) => formatTicketMessage(m, "admin"))
   const sortedHistory = [...(ticket.history || [])].sort(byCreatedAtAsc)
 
   // Fetch optional order info

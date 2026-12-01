@@ -978,14 +978,97 @@ export default class PromotionModuleService
         }
       }
 
-      // Check promotion usage limit
-      if (!skipUsageLimitChecks && typeof promotion.limit === "number") {
-        if ((promotion.used ?? 0) >= promotion.limit) {
+      // Check promotion usage limit (column `limit` or metadata `usage_limit`)
+      const promoMetadata = ((promotion as any).metadata ?? {}) as Record<
+        string,
+        any
+      >
+      const campaignMetadata = ((promotion as any).campaign?.metadata ??
+        {}) as Record<string, any>
+      const effectiveLimit =
+        typeof promotion.limit === "number"
+          ? promotion.limit
+          : typeof promoMetadata.usage_limit === "number"
+            ? promoMetadata.usage_limit
+            : null
+
+      if (!skipUsageLimitChecks && typeof effectiveLimit === "number") {
+        if ((promotion.used ?? 0) >= effectiveLimit) {
           computedActions.push({
             action: ComputedActions.PROMOTION_LIMIT_EXCEEDED,
             code: promotion.code!,
           })
           continue
+        }
+      }
+
+      // Enforce campaign/promotion amount and product eligibility constraints stored in metadata
+      const contextItems = Array.isArray((applicationContext as any)?.items)
+        ? ((applicationContext as any).items as Record<string, any>[])
+        : null
+
+      if (contextItems) {
+        const toFiniteNumber = (val: any, fallback = 0): number => {
+          if (val === undefined || val === null) {
+            return fallback
+          }
+          const raw =
+            typeof val === "object" && "numeric" in val ? val.numeric : val
+          const num = Number(raw)
+          return Number.isFinite(num) ? num : fallback
+        }
+
+        const itemsSubtotal = contextItems.reduce((sum, item) => {
+          const subtotal =
+            item.subtotal !== undefined && item.subtotal !== null
+              ? toFiniteNumber(item.subtotal, 0)
+              : toFiniteNumber(item.unit_price, 0) *
+                toFiniteNumber(item.quantity, 1)
+          return sum + subtotal
+        }, 0)
+
+        const minAmountRaw =
+          campaignMetadata.min_purchase_amount ??
+          promoMetadata.min_purchase_amount
+        const maxAmountRaw =
+          campaignMetadata.max_purchase_amount ??
+          promoMetadata.max_purchase_amount
+
+        if (
+          typeof minAmountRaw === "number" &&
+          Number.isFinite(minAmountRaw) &&
+          itemsSubtotal < minAmountRaw
+        ) {
+          continue
+        }
+
+        if (
+          typeof maxAmountRaw === "number" &&
+          Number.isFinite(maxAmountRaw) &&
+          itemsSubtotal > maxAmountRaw
+        ) {
+          continue
+        }
+
+        const restrictedProductIds = Array.isArray(campaignMetadata.product_ids)
+          ? (campaignMetadata.product_ids as string[])
+          : Array.isArray(promoMetadata.product_ids)
+            ? (promoMetadata.product_ids as string[])
+            : null
+
+        if (restrictedProductIds && restrictedProductIds.length > 0) {
+          const allowedSet = new Set(restrictedProductIds)
+          const hasMatchingProduct = contextItems.some((item) => {
+            const productId =
+              item.product_id ??
+              item.variant?.product_id ??
+              item.product?.id ??
+              undefined
+            return typeof productId === "string" && allowedSet.has(productId)
+          })
+          if (!hasMatchingProduct) {
+            continue
+          }
         }
       }
 

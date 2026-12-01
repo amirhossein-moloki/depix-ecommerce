@@ -583,7 +583,11 @@ describe("Zibal Payment Platform Integration & Redirect Flow", () => {
         "https://shop.example.com/payment/failed?reason=unsupported_gateway"
       )
 
-      // 2. Cancelled transaction (status=3, success=0)
+      // 2. Cancelled transaction (status=3, success=0, verified server-side via /v1/inquiry)
+      transport.handlers.set("/v1/inquiry", () => ({
+        result: 100,
+        status: 3,
+      }))
       const cartCancel: any = { id: "cart_cancel", total: 120000, currency_code: "irr", metadata: {} }
       const cancelScope = createMockScope(cartCancel)
       const { res: r1, json: j1 } = makeRes()

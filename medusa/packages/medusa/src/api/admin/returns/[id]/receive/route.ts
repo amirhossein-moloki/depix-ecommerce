@@ -9,12 +9,16 @@ import {
   Modules,
   promiseAll,
   remoteQueryObjectFromString,
+  ReturnStatus,
 } from "@medusajs/framework/utils"
 import {
   AuthenticatedMedusaRequest,
   MedusaResponse,
 } from "@medusajs/framework/http"
-import { formatReturnRequest } from "../../../../store/returns/helpers"
+import {
+  assertReturnTransition,
+  formatReturnRequest,
+} from "../../../../store/returns/helpers"
 
 export const POST = async (
   req: AuthenticatedMedusaRequest<
@@ -42,11 +46,17 @@ export const POST = async (
 
   // RMA flow: if created via /store/returns (has metadata.rma_status) or received_at is provided
   if (existing.metadata?.rma_status || body.received_at !== undefined) {
+    assertReturnTransition(
+      existing,
+      ["requested", "approved", "shipped"],
+      "receive"
+    )
     const receivedAt = body.received_at
       ? new Date(body.received_at)
       : new Date()
     const updated = await orderModuleService.updateReturns({
       id: existing.id,
+      status: ReturnStatus.RECEIVED,
       received_at: receivedAt,
       metadata: {
         ...(existing.metadata ?? {}),
@@ -55,7 +65,11 @@ export const POST = async (
       },
     })
 
-    const formatted = formatReturnRequest(updated)
+    const formatted = formatReturnRequest({
+      ...updated,
+      items: updated?.items ?? existing.items,
+      order: updated?.order ?? existing.order,
+    })
     return res.json({
       return_request: formatted,
       return: formatted,

@@ -9,6 +9,7 @@ import {
   createOrderPaymentCollectionWorkflowId,
   getOrderDetailWorkflow,
   markPaymentCollectionAsPaidId,
+  refreshCartItemsWorkflow,
   updateCartWorkflowId,
 } from "@medusajs/core-flows"
 import { MedusaContainer } from "@medusajs/framework/types"
@@ -26,11 +27,19 @@ import {
 } from "../carts/helpers"
 import { defaultStoreRetrieveOrderFields } from "../orders/query-config"
 import {
+  incrementFreeShippingRuleUsage,
+  recalculateCartShippingAndFreeShipping,
+} from "../shipping-options/free-shipping"
+import {
   buildFailedRedirectUrl,
   buildSuccessRedirectUrl,
+  parsePaymentEnv,
 } from "./config"
 import { getPaymentPlatform, PaymentPlatformRuntime } from "./platform"
-import { deductInventoryForCompletedOrder } from "./inventory-deduction"
+import {
+  assertCartInventoryAvailable,
+  deductInventoryForCompletedOrder,
+} from "./inventory-deduction"
 
 export interface InitiatePaymentInput {
   cartId: string
@@ -70,8 +79,118 @@ export interface CallbackRedirectResult {
   gatewayCode?: string | number
 }
 
-const inFlightCompletions = new Map<string, Promise<any>>()
-const inFlightCallbacks = new Map<string, Promise<CallbackRedirectResult>>()
+const inFlightLocks = new Map<string, Promise<void>>()
+
+async function withPaymentLock<T>(
+  scope: MedusaContainer,
+  lockKey: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  let lockingService: any = null
+  try {
+    lockingService = scope.resolve<any>(Modules.LOCKING)
+  } catch {
+    lockingService = null
+  }
+
+  const runWithMutex = async (): Promise<T> => {
+    const prev = inFlightLocks.get(lockKey) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.catch(() => undefined).then(() => gate)
+    inFlightLocks.set(lockKey, tail)
+    await prev.catch(() => undefined)
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (inFlightLocks.get(lockKey) === tail) {
+        inFlightLocks.delete(lockKey)
+      }
+    }
+  }
+
+  if (typeof lockingService?.execute === "function") {
+    return await lockingService.execute(lockKey, runWithMutex, {
+      timeout: 15,
+    })
+  }
+
+  return await runWithMutex()
+}
+
+function isInsufficientInventoryError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false
+  }
+  const anyErr = err as any
+  return (
+    anyErr.type === MedusaError.Types.CONFLICT ||
+    anyErr.code === MedusaError.Codes.INSUFFICIENT_INVENTORY
+  )
+}
+
+function validateSafeCallbackUrl(
+  rawCallbackUrl: string | undefined,
+  configuredDefault?: string
+): string | undefined {
+  if (!rawCallbackUrl) {
+    return configuredDefault
+  }
+  const trimmed = rawCallbackUrl.trim()
+  if (!trimmed) {
+    return configuredDefault
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "آدرس بازگشت (callback_url) نامعتبر است."
+    )
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "آدرس بازگشت باید از پروتکل http یا https استفاده کند."
+    )
+  }
+
+  const allowedOrigins = new Set<string>()
+  for (const candidate of [
+    configuredDefault,
+    process.env.APP_URL,
+    process.env.ZIBAL_CALLBACK_URL,
+    process.env.ZARINPAL_CALLBACK_URL,
+  ]) {
+    if (candidate) {
+      try {
+        allowedOrigins.add(new URL(candidate).origin)
+      } catch {
+        // Ignore unparseable env origin
+      }
+    }
+  }
+
+  if (
+    allowedOrigins.size > 0 &&
+    !allowedOrigins.has(parsed.origin) &&
+    parsed.hostname !== "localhost" &&
+    parsed.hostname !== "127.0.0.1"
+  ) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "دامنه آدرس بازگشت (callback_url) مجاز نیست."
+    )
+  }
+
+  return trimmed
+}
 
 const getZarinpalBaseUrl = () =>
   process.env.ZARINPAL_SANDBOX === "true"
@@ -189,107 +308,116 @@ async function ensureOrderPaymentCaptured(
   scope: MedusaContainer,
   params: {
     orderId: string
-    amount?: number
+    amountIrr?: number
   }
 ): Promise<void> {
   if (!params.orderId) {
     return
   }
 
-  let queriedOrder: any = null
-  try {
-    const query = scope.resolve<any>(ContainerRegistrationKeys.QUERY)
-    if (query?.graph) {
-      const { data } = await query.graph({
-        entity: "order",
-        filters: { id: params.orderId },
-        fields: [
-          "id",
-          "total",
-          "currency_code",
-          "payment_collections.id",
-          "payment_collections.status",
-          "payment_collections.amount",
-          "payment_collections.captured_amount",
-        ],
-      })
-      queriedOrder = Array.isArray(data) ? data[0] : data
+  await withPaymentLock(scope, `order:capture:${params.orderId}`, async () => {
+    let queriedOrder: any = null
+    try {
+      const query = scope.resolve<any>(ContainerRegistrationKeys.QUERY)
+      if (query?.graph) {
+        const { data } = await query.graph({
+          entity: "order",
+          filters: { id: params.orderId },
+          fields: [
+            "id",
+            "total",
+            "currency_code",
+            "payment_collections.id",
+            "payment_collections.status",
+            "payment_collections.amount",
+            "payment_collections.captured_amount",
+          ],
+        })
+        queriedOrder = Array.isArray(data) ? data[0] : data
+      }
+    } catch {
+      queriedOrder = null
     }
-  } catch {
-    queriedOrder = null
-  }
 
-  const verifiedPaidAmount = extractNumericAmount(params.amount, 0)
-  const orderTotal = extractNumericAmount(queriedOrder?.total, 0)
-  const captureAmount =
-    verifiedPaidAmount > 0
-      ? Math.round(verifiedPaidAmount)
-      : Math.round(orderTotal)
+    const orderCurrency = String(queriedOrder?.currency_code || "irr")
+      .trim()
+      .toLowerCase()
+    const verifiedPaidAmountIrr = extractNumericAmount(params.amountIrr, 0)
+    const verifiedInOrderCurrency =
+      verifiedPaidAmountIrr > 0
+        ? denormalizeIrrToCurrency(verifiedPaidAmountIrr, orderCurrency)
+        : 0
+    const orderTotal = extractNumericAmount(queriedOrder?.total, 0)
+    const captureAmount =
+      verifiedInOrderCurrency > 0
+        ? Math.round(verifiedInOrderCurrency)
+        : Math.round(orderTotal)
 
-  if (!Number.isFinite(captureAmount) || captureAmount <= 0) {
-    return
-  }
+    if (!Number.isFinite(captureAmount) || captureAmount <= 0) {
+      return
+    }
 
-  const existingCollections: any[] = Array.isArray(
-    queriedOrder?.payment_collections
-  )
-    ? queriedOrder.payment_collections
-    : []
+    const existingCollections: any[] = Array.isArray(
+      queriedOrder?.payment_collections
+    )
+      ? queriedOrder.payment_collections
+      : []
 
-  const alreadyCaptured = existingCollections.some(
-    (pc) =>
-      pc?.status === "completed" ||
-      Number(pc?.captured_amount ?? 0) >= captureAmount
-  )
-  if (alreadyCaptured) {
-    return
-  }
+    const alreadyCaptured = existingCollections.some(
+      (pc) =>
+        pc?.status === "completed" ||
+        Number(pc?.captured_amount ?? 0) >= captureAmount
+    )
+    if (alreadyCaptured) {
+      return
+    }
 
-  let we: any = null
-  try {
-    we = scope.resolve<any>(Modules.WORKFLOW_ENGINE)
-  } catch {
-    return
-  }
-  if (!we?.run) {
-    return
-  }
+    let we: any = null
+    try {
+      we = scope.resolve<any>(Modules.WORKFLOW_ENGINE)
+    } catch {
+      return
+    }
+    if (!we?.run) {
+      return
+    }
 
-  try {
-    let paymentCollectionId = existingCollections.find(
-      (pc) => pc?.status === "not_paid"
-    )?.id as string | undefined
+    try {
+      let paymentCollectionId = existingCollections.find(
+        (pc) => pc?.status === "not_paid"
+      )?.id as string | undefined
 
-    if (!paymentCollectionId) {
-      const pcRes = await we.run(createOrderPaymentCollectionWorkflowId, {
-        input: {
+      if (!paymentCollectionId) {
+        const pcRes = await we.run(createOrderPaymentCollectionWorkflowId, {
+          input: {
+            order_id: params.orderId,
+            amount: captureAmount,
+          },
+        })
+        paymentCollectionId = Array.isArray(pcRes?.result)
+          ? pcRes.result[0]?.id
+          : pcRes?.result?.id
+      }
+
+      if (paymentCollectionId) {
+        await we.run(markPaymentCollectionAsPaidId, {
+          input: {
+            order_id: params.orderId,
+            payment_collection_id: paymentCollectionId,
+          },
+        })
+      }
+    } catch (err) {
+      console.error(
+        "[Zibal] Failed to capture Medusa order payment collection:",
+        {
           order_id: params.orderId,
           amount: captureAmount,
-        },
-      })
-      paymentCollectionId = Array.isArray(pcRes?.result)
-        ? pcRes.result[0]?.id
-        : pcRes?.result?.id
+          detail: sanitizeGatewayErrorMessage(err),
+        }
+      )
     }
-
-    if (paymentCollectionId) {
-      await we.run(markPaymentCollectionAsPaidId, {
-        input: {
-          order_id: params.orderId,
-          payment_collection_id: paymentCollectionId,
-        },
-      })
-    }
-  } catch (err) {
-    console.error(
-      "[Zibal] Failed to capture Medusa order payment collection:",
-      {
-        order_id: params.orderId,
-        amount: captureAmount,
-        detail: sanitizeGatewayErrorMessage(err),
-      }
-    )
-  }
+  })
 }
 
 async function persistPaymentTerminalState(
@@ -736,9 +864,50 @@ async function createOrderFromCartFallback(
     } catch {
       // Optional link creation in custom checkout or unit-test scopes
     }
+
+    try {
+      const promoService = scope.resolve<any>(Modules.PROMOTION)
+      if (typeof promoService?.registerUsage === "function") {
+        const usageActions: Array<{ amount: number; code: string }> = []
+        for (const it of items) {
+          for (const adj of it.adjustments ?? []) {
+            if (adj?.code && Number(adj.amount) > 0) {
+              usageActions.push({ code: adj.code, amount: Number(adj.amount) })
+            }
+          }
+        }
+        for (const sm of shippingMethods) {
+          for (const adj of sm.adjustments ?? []) {
+            if (adj?.code && Number(adj.amount) > 0) {
+              usageActions.push({ code: adj.code, amount: Number(adj.amount) })
+            }
+          }
+        }
+        if (usageActions.length > 0) {
+          await promoService.registerUsage(usageActions, {
+            customer_id: cart.customer_id ?? params.customerId ?? null,
+            customer_email: cart.email ?? null,
+          })
+        }
+      }
+    } catch {
+      // Optional promotion usage registration in unit-test scopes
+    }
   }
 
   return order
+}
+
+function resolveCartFreeShippingRuleId(cart: any): string | undefined {
+  if (cart?.metadata?.free_shipping_rule_id) {
+    return String(cart.metadata.free_shipping_rule_id)
+  }
+  for (const sm of cart?.shipping_methods ?? []) {
+    if (sm?.data?.is_free_shipping && sm?.data?.free_shipping_rule_id) {
+      return String(sm.data.free_shipping_rule_id)
+    }
+  }
+  return undefined
 }
 
 async function completeCartIdempotently(
@@ -753,12 +922,7 @@ async function completeCartIdempotently(
     platform?: PaymentPlatformRuntime
   }
 ): Promise<{ order: any; orderId?: string; alreadyFulfilled: boolean }> {
-  const existingLock = inFlightCompletions.get(params.cartId)
-  if (existingLock) {
-    return existingLock
-  }
-
-  const task = (async () => {
+  return await withPaymentLock(scope, `cart:complete:${params.cartId}`, async () => {
     const cartService = scope.resolve<any>(Modules.CART)
     const cart = await retrieveFullCartForPayment(scope, params.cartId)
 
@@ -783,8 +947,12 @@ async function completeCartIdempotently(
       if (existingOrderId) {
         await ensureOrderPaymentCaptured(scope, {
           orderId: existingOrderId,
-          amount:
-            params.amount ?? extractNumericAmount(cart.total, 0),
+          amountIrr:
+            params.amount ??
+            normalizeAmountToIrr(
+              extractNumericAmount(cart.total, 0),
+              cart.currency_code ?? "IRR"
+            ),
         })
       }
       const order = existingOrderId
@@ -797,6 +965,22 @@ async function completeCartIdempotently(
       }
     }
 
+    const expectedCartIrr = normalizeAmountToIrr(
+      computeCartTotalIrr(cart),
+      cart.currency_code ?? "IRR"
+    )
+    const verifiedPaidIrr = extractNumericAmount(params.amount, 0)
+    if (
+      verifiedPaidIrr > 0 &&
+      expectedCartIrr > 0 &&
+      verifiedPaidIrr !== expectedCartIrr
+    ) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        `مبلغ تاییدشده (${verifiedPaidIrr} ریال) با مبلغ نهایی سبد خرید (${expectedCartIrr} ریال) مطابقت ندارد.`
+      )
+    }
+
     let order: any
     let usedFallback = false
     try {
@@ -806,10 +990,20 @@ async function completeCartIdempotently(
       })
       order = wfRes?.result
     } catch (wfErr) {
+      if (isInsufficientInventoryError(wfErr)) {
+        throw new MedusaError(
+          MedusaError.Types.CONFLICT,
+          wfErr instanceof Error
+            ? wfErr.message
+            : "موجودی کالا برای تکمیل سفارش کافی نیست.",
+          MedusaError.Codes.INSUFFICIENT_INVENTORY
+        )
+      }
       console.warn(
         "[Zibal] completeCartWorkflow failed, falling back to direct order creation:",
         sanitizeGatewayErrorMessage(wfErr, params.platform?.config?.merchant)
       )
+      await assertCartInventoryAvailable(scope, cart)
       order = await createOrderFromCartFallback(scope, cart, params)
       usedFallback = true
     }
@@ -860,12 +1054,26 @@ async function completeCartIdempotently(
     }
 
     if (orderId) {
+      await deductInventoryForCompletedOrder(scope, orderId, cart)
+
       await ensureOrderPaymentCaptured(scope, {
         orderId,
-        amount:
+        amountIrr:
           params.amount ??
-          extractNumericAmount(order?.total, extractNumericAmount(cart.total, 0)),
+          normalizeAmountToIrr(
+            extractNumericAmount(order?.total, extractNumericAmount(cart.total, 0)),
+            order?.currency_code ?? cart.currency_code ?? "IRR"
+          ),
       })
+
+      const freeShippingRuleId = resolveCartFreeShippingRuleId(cart)
+      if (freeShippingRuleId) {
+        await incrementFreeShippingRuleUsage(
+          scope,
+          orderId,
+          freeShippingRuleId
+        ).catch(() => undefined)
+      }
 
       // Ensure promotions, financial_snapshot, and paid payment_session are persisted on order.metadata
       try {
@@ -899,8 +1107,6 @@ async function completeCartIdempotently(
         // Optional metadata sync
       }
 
-      await deductInventoryForCompletedOrder(scope, orderId, cart)
-
       const hydratedOrder = await resolveExistingOrder(scope, orderId)
       if (hydratedOrder && Object.keys(hydratedOrder).length > 1) {
         order = hydratedOrder
@@ -912,16 +1118,7 @@ async function completeCartIdempotently(
       orderId,
       alreadyFulfilled: false,
     }
-  })()
-
-  inFlightCompletions.set(params.cartId, task)
-  try {
-    return await task
-  } finally {
-    if (inFlightCompletions.get(params.cartId) === task) {
-      inFlightCompletions.delete(params.cartId)
-    }
-  }
+  })
 }
 
 function classifyFailureReason(err: unknown): string {
@@ -982,7 +1179,12 @@ export function computeCartTotalIrr(cart: any): number {
       0
     )
     const discountTotal = resolveCartDiscountTotal(cart)
-    const taxTotal = extractNumericAmount(cart.tax_total, 0)
+    const allItemsTaxInclusive =
+      cart.items.length > 0 &&
+      cart.items.every((item: any) => item?.is_tax_inclusive === true)
+    const taxTotal = allItemsTaxInclusive
+      ? 0
+      : extractNumericAmount(cart.tax_total, 0)
     const shippingTotal =
       cart.shipping_total !== undefined && cart.shipping_total !== null
         ? extractNumericAmount(cart.shipping_total, 0)
@@ -998,10 +1200,16 @@ export function computeCartTotalIrr(cart: any): number {
     )
   }
 
-  return Math.round(extractNumericAmount(cart?.total, 0))
+  return Math.max(
+    0,
+    Math.round(extractNumericAmount(cart?.total, 0))
+  )
 }
 
-function normalizeAmountToIrr(amount: number, currencyCode?: string | null): number {
+export function normalizeAmountToIrr(
+  amount: number,
+  currencyCode?: string | null
+): number {
   const normalized = String(currencyCode || "IRR")
     .trim()
     .toUpperCase()
@@ -1009,6 +1217,19 @@ function normalizeAmountToIrr(amount: number, currencyCode?: string | null): num
     return Math.round(amount * 10)
   }
   return Math.round(amount)
+}
+
+export function denormalizeIrrToCurrency(
+  amountIrr: number,
+  currencyCode?: string | null
+): number {
+  const normalized = String(currencyCode || "IRR")
+    .trim()
+    .toUpperCase()
+  if (normalized === "IRT" || normalized === "TOMAN") {
+    return Math.round(amountIrr / 10)
+  }
+  return Math.round(amountIrr)
 }
 
 async function retrieveFullCartForPayment(
@@ -1113,10 +1334,43 @@ export const initiateGatewayPayment = async (
     )
   }
 
+  let shouldReloadCart = false
+  try {
+    const hasProductModule = (() => {
+      try {
+        return Boolean(scope.resolve(Modules.PRODUCT))
+      } catch {
+        return false
+      }
+    })()
+    if (hasProductModule) {
+      await refreshCartItemsWorkflow(scope).run({
+        input: { cart_id: cartId, force_refresh: true },
+      })
+      shouldReloadCart = true
+    }
+  } catch {
+    // Optional DB price refresh in minimal unit-test scopes
+  }
+
   const reconciled = await reconcileStaleCartPromotions(scope, cart).catch(
     () => false
   )
-  if (reconciled) {
+  const shippingUpdated = await recalculateCartShippingAndFreeShipping(
+    scope,
+    cartId,
+    { strictTabrizAddress: true }
+  ).catch((err) => {
+    if (
+      err instanceof MedusaError &&
+      err.type === MedusaError.Types.INVALID_DATA
+    ) {
+      throw err
+    }
+    return false
+  })
+
+  if (shouldReloadCart || reconciled || shippingUpdated) {
     cart = (await retrieveFullCartForPayment(scope, cartId)) ?? cart
   }
 
@@ -1130,6 +1384,8 @@ export const initiateGatewayPayment = async (
       cart = (await retrieveFullCartForPayment(scope, cartId)) ?? cart
     }
   }
+
+  await assertCartInventoryAvailable(scope, cart)
 
   const amountValue = computeCartTotalIrr(cart)
   if (!Number.isFinite(amountValue) || amountValue <= 0) {
@@ -1158,7 +1414,9 @@ export const initiateGatewayPayment = async (
     }
 
     const platform = await getPaymentPlatform(scope)
-    const effectiveCallbackUrl = callbackUrl || platform.config.callbackUrl
+    const effectiveCallbackUrl =
+      validateSafeCallbackUrl(callbackUrl, platform.config.callbackUrl) ||
+      platform.config.callbackUrl
 
     let result
     try {
@@ -1211,7 +1469,17 @@ export const initiateGatewayPayment = async (
     }
   }
 
-  const effectiveCallbackUrl = callbackUrl || process.env.ZARINPAL_CALLBACK_URL
+  if (normalizedProvider !== "zarinpal") {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      `درگاه پرداخت '${normalizedProvider}' پشتیبانی نمی‌شود.`
+    )
+  }
+
+  const effectiveCallbackUrl = validateSafeCallbackUrl(
+    callbackUrl || process.env.ZARINPAL_CALLBACK_URL,
+    process.env.ZARINPAL_CALLBACK_URL
+  )
   if (!effectiveCallbackUrl) {
     throw new MedusaError(
       MedusaError.Types.INVALID_DATA,
@@ -1232,7 +1500,15 @@ export const initiateGatewayPayment = async (
   )
 
   const merchantId = process.env.ZARINPAL_MERCHANT_ID
-  if (normalizedProvider === "zarinpal" && merchantId) {
+  const paymentEnv = parsePaymentEnv(process.env.PAYMENT_ENV)
+  if (!merchantId && paymentEnv === "production") {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "تنظیمات درگاه زرین‌پال (ZARINPAL_MERCHANT_ID) در محیط عملیاتی پیکربندی نشده است."
+    )
+  }
+
+  if (merchantId) {
     const response = await fetch(
       `${getZarinpalBaseUrl()}/pg/v4/payment/request.json`,
       {
@@ -1319,14 +1595,23 @@ export const verifyGatewayPayment = async (
   }
 
   const session = cart?.metadata?.payment_session
-  const resolvedProvider = (
-    provider ||
-    session?.provider ||
-    ""
-  )
+  const sessionProvider = (session?.provider || "")
     .toString()
     .trim()
     .toLowerCase()
+  const requestedProvider = (provider || "")
+    .toString()
+    .trim()
+    .toLowerCase()
+
+  if (sessionProvider && requestedProvider && requestedProvider !== sessionProvider) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "درگاه پرداخت ارسالی با نشست پرداخت ثبت‌شده مطابقت ندارد."
+    )
+  }
+
+  const resolvedProvider = sessionProvider || requestedProvider
 
   const isZibalFlow =
     resolvedProvider === "zibal" ||
@@ -1373,32 +1658,205 @@ export const verifyGatewayPayment = async (
       )
     }
 
-    const effectiveCartId =
-      cart?.id || (payment.metadata?.cart_id as string | undefined)
-    const resolvedCustomerId =
-      (payment.metadata?.customer_id as string | undefined) ?? customerId
+    return await withPaymentLock(scope, `payment:settle:${payment.id}`, async () => {
+      const latestPayment =
+        (await platform.paymentRepo.findById(payment!.id)) ?? payment!
 
-    if (customerId && effectiveCartId) {
-      await attachAuthenticatedCustomerToCart(scope, effectiveCartId, customerId)
-    }
+      const effectiveCartId =
+        cart?.id || (latestPayment.metadata?.cart_id as string | undefined)
+      const resolvedCustomerId =
+        (latestPayment.metadata?.customer_id as string | undefined) ?? customerId
 
-    if (payment.status === PaymentStatus.SUCCESS) {
-      const verifyTxs = await platform.transactionRepo.findByType(
-        payment.id,
-        TransactionType.VERIFY
+      if (customerId && effectiveCartId) {
+        await attachAuthenticatedCustomerToCart(scope, effectiveCartId, customerId)
+      }
+
+      if (latestPayment.status === PaymentStatus.SUCCESS) {
+        const verifyTxs = await platform.transactionRepo.findByType(
+          latestPayment.id,
+          TransactionType.VERIFY
+        )
+        const verifiedRef =
+          verifyTxs[0]?.reference ||
+          (latestPayment.metadata?.ref_id as string | undefined) ||
+          initialTrackId
+        let order: any = null
+        if (effectiveCartId) {
+          const fulfilled = await completeCartIdempotently(scope, {
+            cartId: effectiveCartId,
+            paymentId: latestPayment.id,
+            trackId: initialTrackId,
+            refId: verifiedRef,
+            amount: Number(latestPayment.amount ?? cart?.total ?? 0),
+            customerId: resolvedCustomerId,
+            platform,
+          })
+          order = fulfilled.order
+        }
+
+        return {
+          verified: true,
+          already_verified: true,
+          payment_id: latestPayment.id,
+          track_id: initialTrackId,
+          order,
+          tracking_ref: verifiedRef,
+        }
+      }
+
+      if (isFailureStatus) {
+        // Never blindly trust browser query/body status to cancel an active payment; verify via gateway inquiry first.
+        const inquiryRes = await platform.service
+          .inquirePayment(latestPayment.id)
+          .catch(() => null)
+
+        if (inquiryRes?.status === PaymentStatus.SUCCESS) {
+          const verifiedAmount = Number(
+            inquiryRes.amount ?? latestPayment.amount ?? 0
+          )
+          const verifiedRef =
+            inquiryRes.reference ||
+            String(inquiryRes.gatewayTransactionId || initialTrackId || "")
+          let order: any = null
+          if (effectiveCartId) {
+            const fulfilled = await completeCartIdempotently(scope, {
+              cartId: effectiveCartId,
+              paymentId: latestPayment.id,
+              trackId: initialTrackId,
+              refId: verifiedRef,
+              amount: verifiedAmount,
+              customerId: resolvedCustomerId,
+              platform,
+            })
+            order = fulfilled.order
+          }
+          return {
+            verified: true,
+            payment_id: latestPayment.id,
+            track_id: initialTrackId,
+            order,
+            tracking_ref: verifiedRef,
+          }
+        }
+
+        if (
+          inquiryRes &&
+          inquiryRes.status !== PaymentStatus.CANCELLED &&
+          inquiryRes.status !== PaymentStatus.FAILED
+        ) {
+          throw new MedusaError(
+            MedusaError.Types.INVALID_DATA,
+            "تراکنش هنوز در وضعیت در انتظار قرار دارد و تایید نشده است."
+          )
+        }
+
+        if (
+          inquiryRes &&
+          (inquiryRes.status === PaymentStatus.CANCELLED ||
+            inquiryRes.status === PaymentStatus.FAILED)
+        ) {
+          await persistPaymentTerminalState(
+            platform,
+            latestPayment.id,
+            inquiryRes.status
+          )
+        }
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "پرداخت توسط کاربر لغو شد یا ناموفق بود."
+        )
+      }
+
+      const effectiveTrackId = providedTrackId || initialTrackId
+      if (!effectiveTrackId) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "کد رهگیری (trackId) برای تایید تراکنش الزامی است."
+        )
+      }
+
+      let verifyResult
+      try {
+        verifyResult = await platform.service.verifyPayment({
+          paymentId: latestPayment.id,
+          gatewayTransactionId: String(effectiveTrackId).trim(),
+        })
+      } catch (err) {
+        const reason = classifyFailureReason(err)
+        const { detail, gatewayCode } = extractGatewayErrorDetail(
+          err,
+          platform.config.merchant
+        )
+        console.error("[Zibal] Verify payment failed:", {
+          payment_id: latestPayment.id,
+          track_id: effectiveTrackId,
+          reason,
+          gateway_code: gatewayCode,
+          error_detail: detail,
+        })
+        const metadataPatch: Record<string, unknown> = {
+          failure_reason: reason,
+          failure_detail: detail,
+          ...(gatewayCode !== undefined ? { gateway_code: gatewayCode } : {}),
+        }
+        if (reason === "timeout") {
+          await attachOrderMetadataToPayment(
+            platform,
+            latestPayment.id,
+            metadataPatch
+          ).catch(() => undefined)
+        } else {
+          await persistPaymentTerminalState(
+            platform,
+            latestPayment.id,
+            PaymentStatus.FAILED,
+            metadataPatch
+          ).catch(() => undefined)
+        }
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          gatewayCode !== undefined && !detail.includes(String(gatewayCode))
+            ? `${detail} (code: ${gatewayCode})`
+            : detail
+        )
+      }
+
+      if (verifyResult.status !== PaymentStatus.SUCCESS) {
+        const detail = sanitizeGatewayErrorMessage(
+          (verifyResult as any)?.rawResponse?.message ||
+            "تایید تراکنش از سمت درگاه زیبال ناموفق بود.",
+          platform.config.merchant
+        )
+        console.error("[Zibal] Verify payment did not reach SUCCESS status:", {
+          payment_id: latestPayment.id,
+          track_id: effectiveTrackId,
+          reason: "verification_failed",
+          error_detail: detail,
+        })
+        await persistPaymentTerminalState(
+          platform,
+          latestPayment.id,
+          PaymentStatus.FAILED,
+          {
+            failure_reason: "verification_failed",
+            failure_detail: detail,
+          }
+        ).catch(() => undefined)
+        throw new MedusaError(MedusaError.Types.INVALID_DATA, detail)
+      }
+
+      const verifiedAmountIrr = Number(
+        (verifyResult as any)?.metadata?.amount ?? latestPayment.amount ?? 0
       )
-      const verifiedRef =
-        verifyTxs[0]?.reference ||
-        (payment.metadata?.ref_id as string | undefined) ||
-        initialTrackId
+      const verifiedRef = verifyResult.reference || String(effectiveTrackId)
       let order: any = null
       if (effectiveCartId) {
         const fulfilled = await completeCartIdempotently(scope, {
           cartId: effectiveCartId,
-          paymentId: payment.id,
-          trackId: initialTrackId,
+          paymentId: latestPayment.id,
+          trackId: String(effectiveTrackId),
           refId: verifiedRef,
-          amount: Number(payment.amount ?? cart?.total ?? 0),
+          amount: verifiedAmountIrr,
           customerId: resolvedCustomerId,
           platform,
         })
@@ -1407,124 +1865,12 @@ export const verifyGatewayPayment = async (
 
       return {
         verified: true,
-        already_verified: true,
-        payment_id: payment.id,
-        track_id: initialTrackId,
+        payment_id: latestPayment.id,
+        track_id: String(effectiveTrackId),
         order,
         tracking_ref: verifiedRef,
       }
-    }
-
-    if (isFailureStatus) {
-      const targetStatus =
-        status?.trim() === "3" ? PaymentStatus.CANCELLED : PaymentStatus.FAILED
-      await persistPaymentTerminalState(platform, payment.id, targetStatus)
-      throw new MedusaError(
-        MedusaError.Types.INVALID_DATA,
-        "پرداخت توسط کاربر لغو شد یا ناموفق بود."
-      )
-    }
-
-    const effectiveTrackId = providedTrackId || initialTrackId
-    if (!effectiveTrackId) {
-      throw new MedusaError(
-        MedusaError.Types.INVALID_DATA,
-        "کد رهگیری (trackId) برای تایید تراکنش الزامی است."
-      )
-    }
-
-    let verifyResult
-    try {
-      verifyResult = await platform.service.verifyPayment({
-        paymentId: payment.id,
-        gatewayTransactionId: String(effectiveTrackId).trim(),
-      })
-    } catch (err) {
-      const reason = classifyFailureReason(err)
-      const { detail, gatewayCode } = extractGatewayErrorDetail(
-        err,
-        platform.config.merchant
-      )
-      console.error("[Zibal] Verify payment failed:", {
-        payment_id: payment.id,
-        track_id: effectiveTrackId,
-        reason,
-        gateway_code: gatewayCode,
-        error_detail: detail,
-      })
-      const metadataPatch: Record<string, unknown> = {
-        failure_reason: reason,
-        failure_detail: detail,
-        ...(gatewayCode !== undefined ? { gateway_code: gatewayCode } : {}),
-      }
-      if (reason === "timeout") {
-        await attachOrderMetadataToPayment(
-          platform,
-          payment.id,
-          metadataPatch
-        ).catch(() => undefined)
-      } else {
-        await persistPaymentTerminalState(
-          platform,
-          payment.id,
-          PaymentStatus.FAILED,
-          metadataPatch
-        ).catch(() => undefined)
-      }
-      throw new MedusaError(
-        MedusaError.Types.INVALID_DATA,
-        gatewayCode !== undefined && !detail.includes(String(gatewayCode))
-          ? `${detail} (code: ${gatewayCode})`
-          : detail
-      )
-    }
-
-    if (verifyResult.status !== PaymentStatus.SUCCESS) {
-      const detail = sanitizeGatewayErrorMessage(
-        (verifyResult as any)?.rawResponse?.message ||
-          "تایید تراکنش از سمت درگاه زیبال ناموفق بود.",
-        platform.config.merchant
-      )
-      console.error("[Zibal] Verify payment did not reach SUCCESS status:", {
-        payment_id: payment.id,
-        track_id: effectiveTrackId,
-        reason: "verification_failed",
-        error_detail: detail,
-      })
-      await persistPaymentTerminalState(
-        platform,
-        payment.id,
-        PaymentStatus.FAILED,
-        {
-          failure_reason: "verification_failed",
-          failure_detail: detail,
-        }
-      ).catch(() => undefined)
-      throw new MedusaError(MedusaError.Types.INVALID_DATA, detail)
-    }
-
-    const verifiedRef = verifyResult.reference || String(effectiveTrackId)
-    let order: any = null
-    if (effectiveCartId) {
-      const fulfilled = await completeCartIdempotently(scope, {
-        cartId: effectiveCartId,
-        paymentId: payment.id,
-        trackId: String(effectiveTrackId),
-        refId: verifiedRef,
-        amount: Number(payment.amount ?? cart?.total ?? 0),
-        customerId: resolvedCustomerId,
-        platform,
-      })
-      order = fulfilled.order
-    }
-
-    return {
-      verified: true,
-      payment_id: payment.id,
-      track_id: String(effectiveTrackId),
-      order,
-      tracking_ref: verifiedRef,
-    }
+    })
   }
 
   if (isFailureStatus) {
@@ -1541,6 +1887,21 @@ export const verifyGatewayPayment = async (
     )
   }
 
+  if (session?.provider !== "zarinpal") {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "نشست پرداخت معتبری برای این سبد خرید یافت نشد."
+    )
+  }
+
+  const effectiveAuthority = authority || session?.authority
+  if (!effectiveAuthority) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "کد پیگیری (Authority) درگاه زرین‌پال الزامی است."
+    )
+  }
+
   if (
     authority &&
     session?.authority &&
@@ -1552,97 +1913,155 @@ export const verifyGatewayPayment = async (
     )
   }
 
-  let verifiedRefId = refId || authority || `REF-${Date.now()}`
-  const merchantId = process.env.ZARINPAL_MERCHANT_ID
-  const effectiveAuthority = authority || session?.authority
-
-  if (
-    session?.provider === "zarinpal" &&
-    merchantId &&
-    effectiveAuthority
-  ) {
-    const response = await fetch(
-      `${getZarinpalBaseUrl()}/pg/v4/payment/verify.json`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          merchant_id: merchantId,
-          amount: Number(session.amount_irr ?? cart.total ?? 0),
-          authority: effectiveAuthority,
-        }),
+  return await withPaymentLock(
+    scope,
+    `payment:settle:zarinpal:${effectiveAuthority}`,
+    async () => {
+      if (customerId && cart.id) {
+        await attachAuthenticatedCustomerToCart(scope, cart.id, customerId)
       }
-    )
 
-    const payload = (await response.json()) as any
-    if (![100, 101].includes(payload?.data?.code)) {
-      throw new MedusaError(
-        MedusaError.Types.INVALID_DATA,
-        payload?.errors?.message ||
-          "تایید تراکنش از سمت درگاه پرداخت ناموفق بود."
+      const fullCart = (await retrieveFullCartForPayment(scope, cart.id)) ?? cart
+      const latestSession = fullCart?.metadata?.payment_session ?? session
+
+      if (latestSession?.order_id || fullCart.completed_at) {
+        const existingOrder = latestSession?.order_id
+          ? await resolveExistingOrder(scope, latestSession.order_id)
+          : undefined
+        return {
+          verified: true,
+          already_verified: true,
+          order: existingOrder,
+          tracking_ref: latestSession?.ref_id || effectiveAuthority,
+        }
+      }
+
+      const expectedCartIrr = normalizeAmountToIrr(
+        computeCartTotalIrr(fullCart),
+        fullCart.currency_code ?? "IRR"
       )
-    }
+      const explicitCartIrr =
+        fullCart?.total !== undefined && fullCart?.total !== null
+          ? normalizeAmountToIrr(
+              extractNumericAmount(fullCart.total, 0),
+              fullCart.currency_code ?? "IRR"
+            )
+          : expectedCartIrr
+      const sessionAmountIrr = Number(latestSession?.amount_irr ?? 0)
+      const lineRoundingTolerance = Math.max(
+        1,
+        Array.isArray(fullCart?.items) ? fullCart.items.length : 1
+      )
+      const matchesExpected =
+        sessionAmountIrr === expectedCartIrr ||
+        (sessionAmountIrr === explicitCartIrr &&
+          Math.abs(expectedCartIrr - explicitCartIrr) <= lineRoundingTolerance)
 
-    verifiedRefId = String(payload.data.ref_id ?? verifiedRefId)
-  }
-
-  if (customerId && cart.id) {
-    await attachAuthenticatedCustomerToCart(scope, cart.id, customerId)
-  }
-
-  const fullCart = (await retrieveFullCartForPayment(scope, cart.id)) ?? cart
-
-  const we = scope.resolve<any>(Modules.WORKFLOW_ENGINE)
-  const { result: order } = await we.run(completeCartWorkflowId, {
-    input: { id: cart.id },
-  })
-
-  const completedOrderId = order?.id ? String(order.id) : undefined
-  if (completedOrderId) {
-    try {
-      const orderService = scope.resolve<any>(Modules.ORDER)
-      const existingMeta = (order?.metadata ?? {}) as Record<string, any>
-      const promotionsSnapshot = buildOrderPromotionsSnapshot(fullCart)
-      const financialSnapshot = buildCartFinancialSnapshot(fullCart)
-      const nextZarinpalSession = {
-        ...(existingMeta.payment_session ?? session ?? {}),
-        ref_id: verifiedRefId,
-        order_id: completedOrderId,
-        status: "paid",
-        verified_at: new Date().toISOString(),
+      const sessionAmountIrrValid = sessionAmountIrr > 0 && expectedCartIrr > 0
+      if (!sessionAmountIrrValid || !matchesExpected) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          `مبلغ نشست پرداخت (${sessionAmountIrr} ریال) با مبلغ نهایی سبد خرید (${expectedCartIrr} ریال) مطابقت ندارد.`
+        )
       }
-      if (
-        typeof orderService?.updateOrders === "function" &&
-        (!existingMeta.financial_snapshot ||
-          existingMeta?.payment_session?.status !== "paid" ||
-          existingMeta?.payment_status !== "paid" ||
-          (promotionsSnapshot.length > 0 && !existingMeta.promotions))
-      ) {
-        await orderService.updateOrders(completedOrderId, {
-          metadata: {
-            ...existingMeta,
-            payment_status: "paid",
-            payment_session: nextZarinpalSession,
-            ...(promotionsSnapshot.length > 0
-              ? { promotions: promotionsSnapshot }
-              : {}),
-            financial_snapshot:
-              existingMeta.financial_snapshot ?? financialSnapshot,
-          },
-        })
+
+      let verifiedRefId = refId || effectiveAuthority
+      const merchantId = process.env.ZARINPAL_MERCHANT_ID
+      const paymentEnv = parsePaymentEnv(process.env.PAYMENT_ENV)
+      if (!merchantId && paymentEnv === "production") {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "تنظیمات درگاه زرین‌پال (ZARINPAL_MERCHANT_ID) در محیط عملیاتی پیکربندی نشده است."
+        )
       }
-    } catch {
-      // Optional metadata sync
+
+      if (merchantId) {
+        const response = await fetch(
+          `${getZarinpalBaseUrl()}/pg/v4/payment/verify.json`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              merchant_id: merchantId,
+              amount: expectedCartIrr,
+              authority: effectiveAuthority,
+            }),
+          }
+        )
+
+        const payload = (await response.json()) as any
+        if (![100, 101].includes(payload?.data?.code)) {
+          throw new MedusaError(
+            MedusaError.Types.INVALID_DATA,
+            payload?.errors?.message ||
+              "تایید تراکنش از سمت درگاه پرداخت ناموفق بود."
+          )
+        }
+
+        verifiedRefId = String(payload.data.ref_id ?? verifiedRefId)
+      }
+
+      const we = scope.resolve<any>(Modules.WORKFLOW_ENGINE)
+      const { result: order } = await we.run(completeCartWorkflowId, {
+        input: { id: cart.id },
+      })
+
+      const completedOrderId = order?.id ? String(order.id) : undefined
+      if (completedOrderId) {
+        await deductInventoryForCompletedOrder(scope, completedOrderId, fullCart)
+
+        try {
+          const orderService = scope.resolve<any>(Modules.ORDER)
+          const existingMeta = (order?.metadata ?? {}) as Record<string, any>
+          const promotionsSnapshot = buildOrderPromotionsSnapshot(fullCart)
+          const financialSnapshot = buildCartFinancialSnapshot(fullCart)
+          const nextZarinpalSession = {
+            ...(existingMeta.payment_session ?? latestSession ?? {}),
+            ref_id: verifiedRefId,
+            order_id: completedOrderId,
+            status: "paid",
+            verified_at: new Date().toISOString(),
+          }
+          if (
+            typeof orderService?.updateOrders === "function" &&
+            (!existingMeta.financial_snapshot ||
+              existingMeta?.payment_session?.status !== "paid" ||
+              existingMeta?.payment_status !== "paid" ||
+              (promotionsSnapshot.length > 0 && !existingMeta.promotions))
+          ) {
+            await orderService.updateOrders(completedOrderId, {
+              metadata: {
+                ...existingMeta,
+                payment_status: "paid",
+                payment_session: nextZarinpalSession,
+                ...(promotionsSnapshot.length > 0
+                  ? { promotions: promotionsSnapshot }
+                  : {}),
+                financial_snapshot:
+                  existingMeta.financial_snapshot ?? financialSnapshot,
+              },
+            })
+          }
+        } catch {
+          // Optional metadata sync
+        }
+
+        await updateCartMetadata(scope, fullCart, {
+          ...(latestSession ?? {}),
+          ref_id: verifiedRefId,
+          order_id: completedOrderId,
+          status: "paid",
+          verified_at: new Date().toISOString(),
+        }).catch(() => undefined)
+      }
+
+      return {
+        verified: true,
+        order,
+        tracking_ref: verifiedRefId,
+      }
     }
-
-    await deductInventoryForCompletedOrder(scope, completedOrderId, fullCart)
-  }
-
-  return {
-    verified: true,
-    order,
-    tracking_ref: verifiedRefId,
-  }
+  )
 }
 
 export const handleZibalCallback = async (
@@ -1721,12 +2140,7 @@ export const handleZibalCallback = async (
     }
   }
 
-  const existingLock = inFlightCallbacks.get(payment.id)
-  if (existingLock) {
-    return existingLock
-  }
-
-  const task = (async (): Promise<CallbackRedirectResult> => {
+  return await withPaymentLock(scope, `payment:settle:${payment.id}`, async () => {
     const latestPayment =
       (await platform.paymentRepo.findById(payment.id)) ?? payment
     const cartId = latestPayment.metadata?.cart_id as string | undefined
@@ -1796,18 +2210,110 @@ export const handleZibalCallback = async (
     }
 
     if (!parsed.isSuccess) {
-      const zibalCallbackStatus = Number(parsed.rawData?.status)
-      const isCancelled = zibalCallbackStatus === 3
-      const reason = isCancelled ? "cancelled" : "payment_failed"
-      await persistPaymentTerminalState(
-        platform,
-        latestPayment.id,
-        isCancelled ? PaymentStatus.CANCELLED : PaymentStatus.FAILED,
-        {
-          failure_reason: reason,
-          callback_status: parsed.rawData?.status,
+      // Never trust browser query parameters alone to fail/cancel a payment: confirm via Zibal inquiry API first.
+      const inquiryRes = await platform.service
+        .inquirePayment(latestPayment.id)
+        .catch(() => null)
+
+      if (inquiryRes?.status === PaymentStatus.SUCCESS) {
+        const refId = inquiryRes.reference || trackId
+        const verifiedAmount = Number(
+          inquiryRes.amount ?? latestPayment.amount ?? 0
+        )
+        let orderId = latestPayment.metadata?.order_id as string | undefined
+        if (cartId) {
+          try {
+            const fulfilled = await completeCartIdempotently(scope, {
+              cartId,
+              paymentId: latestPayment.id,
+              trackId,
+              refId,
+              amount: verifiedAmount,
+              customerId: latestPayment.metadata?.customer_id as
+                | string
+                | undefined,
+              platform,
+            })
+            orderId = fulfilled.orderId || orderId
+          } catch (fulfillErr) {
+            const reason = classifyFailureReason(fulfillErr)
+            if (reason === "amount_mismatch") {
+              await persistPaymentTerminalState(
+                platform,
+                latestPayment.id,
+                PaymentStatus.FAILED,
+                { failure_reason: "amount_mismatch" }
+              ).catch(() => undefined)
+              return {
+                statusCode: 302,
+                status: "failed",
+                paymentId: latestPayment.id,
+                trackId,
+                reason: "amount_mismatch",
+                redirectUrl: buildFailedRedirectUrl(appUrl, environment, {
+                  payment_id: latestPayment.id,
+                  track_id: trackId,
+                  reason: "amount_mismatch",
+                }),
+              }
+            }
+          }
         }
-      )
+        return {
+          statusCode: 302,
+          status: "success",
+          paymentId: latestPayment.id,
+          orderId,
+          trackId,
+          refId,
+          redirectUrl: buildSuccessRedirectUrl(appUrl, environment, {
+            payment_id: latestPayment.id,
+            order_id: orderId,
+            track_id: trackId,
+            ref_id: refId,
+          }),
+        }
+      }
+
+      if (
+        inquiryRes &&
+        inquiryRes.status !== PaymentStatus.CANCELLED &&
+        inquiryRes.status !== PaymentStatus.FAILED
+      ) {
+        return {
+          statusCode: 302,
+          status: "failed",
+          paymentId: latestPayment.id,
+          trackId,
+          reason: "payment_pending",
+          redirectUrl: buildFailedRedirectUrl(appUrl, environment, {
+            payment_id: latestPayment.id,
+            track_id: trackId,
+            reason: "payment_pending",
+          }),
+        }
+      }
+
+      const zibalCallbackStatus = Number(parsed.rawData?.status)
+      const isCancelled =
+        inquiryRes?.status === PaymentStatus.CANCELLED ||
+        (!inquiryRes && zibalCallbackStatus === 3)
+      const reason = isCancelled ? "cancelled" : "payment_failed"
+      if (
+        inquiryRes &&
+        (inquiryRes.status === PaymentStatus.CANCELLED ||
+          inquiryRes.status === PaymentStatus.FAILED)
+      ) {
+        await persistPaymentTerminalState(
+          platform,
+          latestPayment.id,
+          isCancelled ? PaymentStatus.CANCELLED : PaymentStatus.FAILED,
+          {
+            failure_reason: reason,
+            callback_status: parsed.rawData?.status,
+          }
+        )
+      }
 
       return {
         statusCode: 302,
@@ -1917,6 +2423,49 @@ export const handleZibalCallback = async (
       }
     }
 
+    const verifiedAmountIrr = Number(
+      (verifyResult as any)?.metadata?.amount ?? latestPayment.amount ?? 0
+    )
+
+    if (cartId) {
+      const liveCart = await retrieveFullCartForPayment(scope, cartId).catch(
+        () => null
+      )
+      if (liveCart && !liveCart.completed_at) {
+        const expectedCartIrr = normalizeAmountToIrr(
+          computeCartTotalIrr(liveCart),
+          liveCart.currency_code ?? "IRR"
+        )
+        if (
+          expectedCartIrr > 0 &&
+          verifiedAmountIrr > 0 &&
+          verifiedAmountIrr !== expectedCartIrr
+        ) {
+          await persistPaymentTerminalState(
+            platform,
+            latestPayment.id,
+            PaymentStatus.FAILED,
+            {
+              failure_reason: "amount_mismatch",
+              failure_detail: `Verified amount ${verifiedAmountIrr} IRR != cart total ${expectedCartIrr} IRR`,
+            }
+          ).catch(() => undefined)
+          return {
+            statusCode: 302,
+            status: "failed",
+            paymentId: latestPayment.id,
+            trackId,
+            reason: "amount_mismatch",
+            redirectUrl: buildFailedRedirectUrl(appUrl, environment, {
+              payment_id: latestPayment.id,
+              track_id: trackId,
+              reason: "amount_mismatch",
+            }),
+          }
+        }
+      }
+    }
+
     // Zibal verification succeeded: fulfill order in its own try/catch so a cart completion
     // edge case never redirects an already-paid transaction to /payment/failed.
     const refId = verifyResult.reference
@@ -1928,7 +2477,7 @@ export const handleZibalCallback = async (
           paymentId: latestPayment.id,
           trackId,
           refId,
-          amount: Number(latestPayment.amount ?? 0),
+          amount: verifiedAmountIrr,
           customerId: latestPayment.metadata?.customer_id as string | undefined,
           platform,
         })
@@ -1955,16 +2504,216 @@ export const handleZibalCallback = async (
         ref_id: refId,
       }),
     }
-  })()
+  })
+}
 
-  inFlightCallbacks.set(payment.id, task)
-  try {
-    return await task
-  } finally {
-    if (inFlightCallbacks.get(payment.id) === task) {
-      inFlightCallbacks.delete(payment.id)
-    }
+export const inquireOrderPaymentServerSide = async (
+  scope: MedusaContainer,
+  order: any
+) => {
+  const orderId = String(order?.id || "")
+  const meta = (order?.metadata ?? {}) as Record<string, any>
+  const session = (meta.payment_session ?? {}) as Record<string, any>
+  const paymentId = (meta.payment_id || session.payment_id) as
+    | string
+    | undefined
+  const trackId = (meta.track_id || session.track_id) as string | undefined
+  const authority = (meta.authority || session.authority) as string | undefined
+  const provider = String(
+    meta.payment_provider || session.provider || (paymentId || trackId ? "zibal" : "")
+  )
+    .trim()
+    .toLowerCase()
+
+  const orderTotalIrr = normalizeAmountToIrr(
+    extractNumericAmount(order?.total, 0),
+    order?.currency_code ?? "IRR"
+  )
+
+  if (!paymentId && !trackId && !authority) {
+    throw new MedusaError(
+      MedusaError.Types.INVALID_DATA,
+      "اطلاعات نشست پرداخت برای این سفارش ثبت نشده است."
+    )
   }
+
+  const lockKey = `payment:inquire:${paymentId || trackId || authority || orderId}`
+  return await withPaymentLock(scope, lockKey, async () => {
+    if (provider === "zarinpal") {
+      const merchantId = process.env.ZARINPAL_MERCHANT_ID
+      const paymentEnv = parsePaymentEnv(process.env.PAYMENT_ENV)
+      if (!merchantId && paymentEnv === "production") {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "تنظیمات درگاه زرین‌پال یافت نشد."
+        )
+      }
+
+      if (meta.payment_status === "paid" && session.status === "paid") {
+        const paidAmountIrr = extractNumericAmount(
+          session.amount_irr,
+          orderTotalIrr
+        )
+        const amountMatches =
+          orderTotalIrr > 0 && paidAmountIrr === orderTotalIrr
+        return {
+          order_id: orderId,
+          payment_id: paymentId ?? null,
+          provider: "zarinpal",
+          status: amountMatches ? "paid" : "amount_mismatch",
+          verified: amountMatches,
+          amount_irr: paidAmountIrr,
+          order_total_irr: orderTotalIrr,
+          amount_matches: amountMatches,
+          reference: session.ref_id ?? meta.ref_id ?? null,
+          track_id: authority ?? null,
+        }
+      }
+
+      let verified = false
+      let refId: string | null = session.ref_id ?? meta.ref_id ?? null
+      if (merchantId && authority) {
+        const response = await fetch(
+          `${getZarinpalBaseUrl()}/pg/v4/payment/verify.json`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              merchant_id: merchantId,
+              amount: orderTotalIrr,
+              authority,
+            }),
+          }
+        )
+        const payload = (await response.json()) as any
+        verified = [100, 101].includes(payload?.data?.code)
+        if (payload?.data?.ref_id) {
+          refId = String(payload.data.ref_id)
+        }
+      }
+
+      const verifiedAmountIrr = extractNumericAmount(
+        session.amount_irr,
+        orderTotalIrr
+      )
+      const amountMatches =
+        orderTotalIrr > 0 && verifiedAmountIrr === orderTotalIrr
+
+      if (verified && amountMatches) {
+        await ensureOrderPaymentCaptured(scope, {
+          orderId,
+          amountIrr: verifiedAmountIrr,
+        })
+      }
+
+      return {
+        order_id: orderId,
+        payment_id: paymentId ?? null,
+        provider: "zarinpal",
+        status: verified && amountMatches ? "paid" : verified ? "amount_mismatch" : "pending",
+        verified: verified && amountMatches,
+        amount_irr: verifiedAmountIrr,
+        order_total_irr: orderTotalIrr,
+        amount_matches: amountMatches,
+        reference: refId,
+        track_id: authority ?? null,
+      }
+    }
+
+    const platform = await getPaymentPlatform(scope)
+    let resolvedPaymentId = paymentId
+    if (!resolvedPaymentId && trackId) {
+      const p = await platform.paymentRepo.findByExternalId(String(trackId))
+      resolvedPaymentId = p?.id
+    }
+    if (!resolvedPaymentId) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_FOUND,
+        "تراکنش پرداخت مرتبط با سفارش یافت نشد."
+      )
+    }
+
+    const inquiry = await inquireGatewayPayment(scope, resolvedPaymentId)
+    const verifiedAmountIrr = extractNumericAmount(inquiry.amount, 0)
+    const isPaid = inquiry.status === PaymentStatus.SUCCESS
+    const amountMatches =
+      orderTotalIrr > 0 && verifiedAmountIrr === orderTotalIrr
+
+    if (isPaid && amountMatches) {
+      await ensureOrderPaymentCaptured(scope, {
+        orderId,
+        amountIrr: verifiedAmountIrr,
+      })
+
+      try {
+        const orderService = scope.resolve<any>(Modules.ORDER)
+        if (
+          typeof orderService?.updateOrders === "function" &&
+          (meta.payment_status !== "paid" ||
+            meta.payment_session?.status !== "paid")
+        ) {
+          await orderService.updateOrders(orderId, {
+            metadata: {
+              ...meta,
+              payment_status: "paid",
+              payment_id: resolvedPaymentId,
+              track_id: inquiry.track_id ?? trackId,
+              ref_id: inquiry.reference ?? meta.ref_id,
+              payment_session: {
+                ...session,
+                payment_id: resolvedPaymentId,
+                track_id: inquiry.track_id ?? trackId,
+                ref_id: inquiry.reference ?? session.ref_id,
+                amount_irr: verifiedAmountIrr,
+                status: "paid",
+                order_id: orderId,
+                verified_at: session.verified_at || new Date().toISOString(),
+              },
+            },
+          })
+        }
+      } catch {
+        // Optional metadata sync
+      }
+
+      return {
+        order_id: orderId,
+        payment_id: inquiry.payment_id,
+        provider: "zibal",
+        status: "paid",
+        verified: true,
+        amount_irr: verifiedAmountIrr,
+        order_total_irr: orderTotalIrr,
+        amount_matches: true,
+        reference: inquiry.reference ?? null,
+        track_id: inquiry.track_id ?? trackId ?? null,
+      }
+    }
+
+    return {
+      order_id: orderId,
+      payment_id: inquiry.payment_id,
+      provider: "zibal",
+      status: isPaid && !amountMatches ? "amount_mismatch" : inquiry.status,
+      verified: false,
+      amount_irr: verifiedAmountIrr,
+      order_total_irr: orderTotalIrr,
+      amount_matches: amountMatches,
+      reference: inquiry.reference ?? null,
+      track_id: inquiry.track_id ?? trackId ?? null,
+      ...(isPaid && !amountMatches
+        ? { failure_reason: "amount_mismatch" }
+        : inquiry.failure_reason
+          ? { failure_reason: inquiry.failure_reason }
+          : {}),
+      ...(inquiry.failure_detail
+        ? { failure_detail: inquiry.failure_detail }
+        : {}),
+      ...(inquiry.gateway_code !== undefined
+        ? { gateway_code: inquiry.gateway_code }
+        : {}),
+    }
+  })
 }
 
 export const inquireGatewayPayment = async (

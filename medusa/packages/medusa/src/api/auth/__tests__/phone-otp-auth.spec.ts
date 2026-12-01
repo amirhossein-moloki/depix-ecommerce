@@ -1,5 +1,25 @@
-import { normalizePhoneNumber } from "../../../modules/providers/notification-sms/src/utils/phone-normalizer"
-import { SmsNotificationService } from "../../../modules/providers/notification-sms/src/services/sms"
+const mockCreateCustomerRun = jest.fn().mockResolvedValue({
+  result: {
+    id: "cus_new_123",
+    phone: "+989123456789",
+    has_account: true,
+  },
+})
+
+jest.mock("@medusajs/core-flows", () => {
+  const actual = jest.requireActual("@medusajs/core-flows")
+  return {
+    ...actual,
+    createCustomerAccountWorkflow: jest.fn(() => ({
+      run: mockCreateCustomerRun,
+    })),
+  }
+})
+
+import {
+  normalizePhoneNumber,
+  SmsNotificationService,
+} from "@medusajs/notification-sms"
 import { POST as sendOtpHandler, memoryOtpStore } from "../phone/send-otp/route"
 import { POST as verifyOtpHandler } from "../phone/verify/route"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
@@ -103,6 +123,7 @@ describe("Phone-Number & OTP Authentication Flow", () => {
       const mockAuthModule = {
         listAuthIdentities: jest.fn().mockResolvedValue([]),
         createAuthIdentities: jest.fn().mockResolvedValue({ id: "auth_id_123" }),
+        listAuthMfa: jest.fn().mockResolvedValue([]),
       }
 
       const mockProjectConfig = {
@@ -173,6 +194,7 @@ describe("Phone-Number & OTP Authentication Flow", () => {
             app_metadata: { customer_id: "cust_existing_1" },
           },
         ]),
+        listAuthMfa: jest.fn().mockResolvedValue([]),
       }
 
       const mockProjectConfig = {
@@ -276,6 +298,7 @@ describe("Phone-Number & OTP Authentication Flow", () => {
             app_metadata: { customer_id: "cust_dev_1" },
           },
         ]),
+        listAuthMfa: jest.fn().mockResolvedValue([]),
       }
 
       const mockProjectConfig = {

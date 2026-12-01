@@ -7,6 +7,7 @@ import { AdditionalData, HttpTypes } from "@medusajs/framework/types"
 import { Modules } from "@medusajs/framework/utils"
 import { refetchCart } from "../../../helpers"
 import { defaultStoreCartFields } from "../../../query-config"
+import { recalculateCartShippingAndFreeShipping } from "../../../../shipping-options/free-shipping"
 
 export const POST = async (
   req: MedusaRequest<
@@ -24,6 +25,8 @@ export const POST = async (
       additional_data: req.validatedBody.additional_data,
     },
   })
+
+  await recalculateCartShippingAndFreeShipping(req.scope, req.params.id)
 
   const fields =
     req.queryConfig?.fields && req.queryConfig.fields.length > 0
@@ -50,6 +53,8 @@ export const DELETE = async (
       ids: [id],
     },
   })
+
+  await recalculateCartShippingAndFreeShipping(req.scope, req.params.id)
 
   const cart = await refetchCart(
     req.params.id,

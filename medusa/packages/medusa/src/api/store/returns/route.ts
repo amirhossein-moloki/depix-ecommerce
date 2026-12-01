@@ -1,9 +1,13 @@
-import { createAndCompleteReturnOrderWorkflow } from "@medusajs/core-flows"
 import {
   AuthenticatedMedusaRequest,
   MedusaResponse,
 } from "@medusajs/framework/http"
-import { MedusaError, Modules } from "@medusajs/framework/utils"
+import {
+  ContainerRegistrationKeys,
+  MedusaError,
+  Modules,
+  ReturnStatus,
+} from "@medusajs/framework/utils"
 import { StoreSettingsService } from "../../admin/settings/services/store-settings-service"
 import { formatReturnRequest } from "./helpers"
 import { StorePostReturnsReqSchemaType } from "./validators"
@@ -64,23 +68,6 @@ export const POST = async (
   const input = req.validatedBody
   const customerId = req.auth_context?.actor_id
 
-  // Backwards-compatible Medusa native flow when return_shipping is passed without customer auth
-  if (input.return_shipping && !customerId) {
-    const workflow = createAndCompleteReturnOrderWorkflow(req.scope)
-    const normalizedItems = input.items.map((item) => ({
-      ...item,
-      id: item.id || item.line_item_id!,
-    }))
-    const { result } = await workflow.run({
-      input: {
-        ...input,
-        items: normalizedItems,
-      } as any,
-    })
-
-    return res.status(200).json({ return: result })
-  }
-
   if (!customerId) {
     return res.status(401).json({
       type: "unauthorized",
@@ -91,7 +78,7 @@ export const POST = async (
   const orderService = req.scope.resolve<any>(Modules.ORDER)
   const order = await orderService
     .retrieveOrder(input.order_id, {
-      relations: ["items", "fulfillments"],
+      relations: ["items"],
     })
     .catch(() => null)
 
@@ -102,11 +89,92 @@ export const POST = async (
     )
   }
 
-  if (order.customer_id && order.customer_id !== customerId) {
+  if (!order.customer_id || order.customer_id !== customerId) {
     return res.status(403).json({
       type: "forbidden",
       message: "You do not have permission to request a return for this order.",
     })
+  }
+
+  // Validate item membership and cumulative returnable quantities
+  const orderItems = Array.isArray(order.items) ? order.items : []
+  const orderItemsById = new Map<string, any>(
+    orderItems.map((oi: any) => [String(oi.id), oi])
+  )
+
+  const existingReturns = await orderService
+    .listReturns?.({ order_id: order.id }, { relations: ["items"] })
+    .catch(() => [])
+  const alreadyReturnedByLineId = new Map<string, number>()
+
+  for (const prev of Array.isArray(existingReturns) ? existingReturns : []) {
+    const prevStatus = String(
+      prev?.metadata?.rma_status || prev?.status || ""
+    ).toLowerCase()
+    if (prevStatus === "canceled" || prevStatus === "rejected") {
+      continue
+    }
+    for (const prevItem of prev?.items ?? []) {
+      const lineId = String(prevItem?.item_id || prevItem?.item?.id || "")
+      if (!lineId) continue
+      alreadyReturnedByLineId.set(
+        lineId,
+        (alreadyReturnedByLineId.get(lineId) ?? 0) +
+          (Number(prevItem?.quantity) || 0)
+      )
+    }
+  }
+
+  const requestedByLineId = new Map<string, number>()
+  for (const reqItem of input.items) {
+    const lineItemId = String(reqItem.line_item_id || reqItem.id || "")
+    const orderItem = orderItemsById.get(lineItemId)
+    if (!orderItem) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        `Order item '${lineItemId}' does not belong to order '${order.id}'.`
+      )
+    }
+
+    const qty = Number(reqItem.quantity)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        `Invalid return quantity for item '${lineItemId}'.`
+      )
+    }
+
+    const totalRequested = (requestedByLineId.get(lineItemId) ?? 0) + qty
+    requestedByLineId.set(lineItemId, totalRequested)
+
+    const purchasedQty = Number(orderItem.quantity ?? 0)
+    const alreadyReturned = alreadyReturnedByLineId.get(lineItemId) ?? 0
+    if (alreadyReturned + totalRequested > purchasedQty) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        `Return quantity exceeds remaining returnable quantity for item '${lineItemId}'.`
+      )
+    }
+  }
+
+  // Fetch fulfillment delivery timestamps safely via query.graph (Order module omits fulfillments relation)
+  let deliveredAt: string | Date | null = null
+  try {
+    const query = req.scope.resolve<any>(ContainerRegistrationKeys.QUERY)
+    if (typeof query?.graph === "function") {
+      const { data: orderRows } = await query
+        .graph({
+          entity: "order",
+          fields: ["id", "fulfillments.delivered_at"],
+          filters: { id: order.id },
+        })
+        .catch(() => ({ data: [] }))
+      deliveredAt =
+        orderRows?.[0]?.fulfillments?.find((f: any) => f?.delivered_at)
+          ?.delivered_at ?? null
+    }
+  } catch {
+    deliveredAt = null
   }
 
   // Validate return window from StoreSettingsService (default 7 days)
@@ -119,7 +187,7 @@ export const POST = async (
     autoApproveReturns = Boolean(settings.autoApproveReturns)
 
     const deliveryTimestamp =
-      order.fulfillments?.find((f: any) => f.delivered_at)?.delivered_at ||
+      deliveredAt ||
       order.updated_at ||
       order.created_at
 
@@ -139,18 +207,21 @@ export const POST = async (
   }
 
   const rmaStatus = autoApproveReturns ? "approved" : "requested"
+  const normalizedItems = input.items.map((item) => ({
+    item_id: item.line_item_id || item.id!,
+    quantity: item.quantity,
+    reason_id: item.reason_id ?? null,
+    note: item.note ?? input.description ?? null,
+  }))
+
   const createdReturn = await orderService.createReturns({
     order_id: order.id,
     order_version: order.version ?? 1,
+    status: ReturnStatus.REQUESTED,
     location_id: input.location_id ?? null,
     created_by: customerId,
     requested_at: new Date(),
-    items: input.items.map((item) => ({
-      item_id: item.line_item_id || item.id!,
-      quantity: item.quantity,
-      reason_id: item.reason_id ?? null,
-      note: item.note ?? input.description ?? null,
-    })),
+    items: normalizedItems,
     metadata: {
       rma_status: rmaStatus,
       customer_id: customerId,
@@ -161,7 +232,11 @@ export const POST = async (
     },
   })
 
-  const formatted = formatReturnRequest(createdReturn)
+  const formatted = formatReturnRequest({
+    ...createdReturn,
+    items: createdReturn?.items ?? normalizedItems,
+    order,
+  })
   return res.status(201).json({
     return_request: formatted,
     return: formatted,

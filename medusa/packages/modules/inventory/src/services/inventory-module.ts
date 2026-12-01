@@ -74,6 +74,27 @@ export type CreateInventoryTransactionInput = {
   metadata?: Record<string, unknown> | null
 }
 
+export type AtomicDeductInventoryItemInput = {
+  inventory_item_id: string
+  location_id: string
+  inventory_level_id?: string | null
+  product_id?: string | null
+  variant_id?: string | null
+  quantity: number
+  line_item_ids?: string[]
+  allow_backorder?: boolean
+  note?: string | null
+}
+
+export type AtomicDeductInventoryInput = {
+  reference_type: string
+  reference_id: string
+  reason?: string
+  note?: string | null
+  created_by?: string | null
+  items: AtomicDeductInventoryItemInput[]
+}
+
 applyEntityHooks()
 
 export default class InventoryModuleService
@@ -136,6 +157,10 @@ export default class InventoryModuleService
     return joinerConfig
   }
 
+  private hasKnexTransaction(context: Context = {}): boolean {
+    return typeof (context?.transactionManager as any)?.getKnex === "function"
+  }
+
   private async ensureInventoryLevels(
     data: InventoryItemCheckLevel[],
     options?: {
@@ -148,6 +173,7 @@ export default class InventoryModuleService
       options.validateQuantityAtLocation ?? false
 
     const data_ = data.map((dt: any) => ({
+      id: dt.id,
       location_id: dt.location_id,
       inventory_item_id: dt.inventory_item_id,
     })) as InventoryItemCheckLevel[]
@@ -159,6 +185,17 @@ export default class InventoryModuleService
       { id: string }[],
       { location_id: string; inventory_item_id: string }[]
     ]
+
+    if (
+      validateQuantityAtLocation &&
+      this.hasKnexTransaction(context) &&
+      itemLocationData.length > 0
+    ) {
+      await this.inventoryLevelService_.lockInventoryLevelsForUpdate(
+        itemLocationData,
+        context
+      )
+    }
 
     const inventoryLevels = await this.inventoryLevelService_.list(
       {
@@ -208,21 +245,48 @@ export default class InventoryModuleService
     }
 
     if (validateQuantityAtLocation) {
+      const aggregatedRequirements = new Map<
+        string,
+        {
+          inventory_item_id: string
+          location_id: string
+          level: InventoryTypes.InventoryLevelDTO
+          quantity: BigNumberInput
+        }
+      >()
+
       for (const item of data) {
         if (!!item.allow_backorder) {
           continue
         }
 
-        const locations = inventoryLevelItemLocationMap.get(
-          item.inventory_item_id
-        )!
+        const level = item.id
+          ? inventoryLevelIdMap.get(item.id)!
+          : inventoryLevelItemLocationMap
+              .get(item.inventory_item_id)!
+              .get(item.location_id)!
 
-        const level = locations?.get(item.location_id)!
+        const key = level.id || `${item.inventory_item_id}:${item.location_id}`
+        const existing = aggregatedRequirements.get(key)
+        const itemQty = item.quantity ?? 0
+        if (existing) {
+          existing.quantity = MathBN.add(existing.quantity, itemQty)
+        } else {
+          aggregatedRequirements.set(key, {
+            inventory_item_id: item.inventory_item_id ?? level.inventory_item_id,
+            location_id: item.location_id ?? level.location_id,
+            level,
+            quantity: itemQty,
+          })
+        }
+      }
 
-        if (MathBN.lt(level.available_quantity, item.quantity!)) {
+      for (const reqEntry of aggregatedRequirements.values()) {
+        if (MathBN.lt(reqEntry.level.available_quantity, reqEntry.quantity)) {
           throw new MedusaError(
-            MedusaError.Types.NOT_ALLOWED,
-            `Not enough stock available for item ${item.inventory_item_id} at location ${item.location_id}`
+            MedusaError.Types.CONFLICT,
+            `Not enough stock available for item ${reqEntry.inventory_item_id} at location ${reqEntry.location_id}`,
+            MedusaError.Codes.INSUFFICIENT_INVENTORY
           )
         }
       }
@@ -333,37 +397,330 @@ export default class InventoryModuleService
 
     const created = await this.reservationItemService_.create(input, context)
 
-    const adjustments: Map<string, Map<string, number>> = input.reduce(
-      (acc, curr) => {
-        const locationMap = acc.get(curr.inventory_item_id) ?? new Map()
+    const adjustments: Map<
+      string,
+      Map<string, { total: number; requiredAvailable: number }>
+    > = input.reduce((acc, curr) => {
+      const locationMap = acc.get(curr.inventory_item_id) ?? new Map()
 
-        const adjustment = locationMap.get(curr.location_id) ?? 0
-        locationMap.set(curr.location_id, MathBN.add(adjustment, curr.quantity))
-
-        acc.set(curr.inventory_item_id, locationMap)
-        return acc
-      },
-      new Map()
-    )
-
-    const levelAdjustmentUpdates = inventoryLevels.map((level) => {
-      const adjustment = adjustments
-        .get(level.inventory_item_id)
-        ?.get(level.location_id)
-
-      if (!adjustment) {
-        return
+      const entry = locationMap.get(curr.location_id) ?? {
+        total: 0,
+        requiredAvailable: 0,
       }
-
-      return {
-        id: level.id,
-        reserved_quantity: MathBN.add(level.reserved_quantity, adjustment),
+      entry.total = MathBN.add(entry.total, curr.quantity)
+      if (!curr.allow_backorder) {
+        entry.requiredAvailable = MathBN.add(
+          entry.requiredAvailable,
+          curr.quantity
+        )
       }
-    })
+      locationMap.set(curr.location_id, entry)
 
-    await this.inventoryLevelService_.update(levelAdjustmentUpdates, context)
+      acc.set(curr.inventory_item_id, locationMap)
+      return acc
+    }, new Map())
+
+    if (this.hasKnexTransaction(context)) {
+      const orderedPairs = Array.from(adjustments.entries())
+        .flatMap(([inventory_item_id, locMap]) =>
+          Array.from(locMap.entries()).map(([location_id, adj]) => ({
+            inventory_item_id,
+            location_id,
+            total: Number(adj.total),
+            requiredAvailable: Number(adj.requiredAvailable),
+          }))
+        )
+        .sort((a, b) => {
+          const cmp = a.inventory_item_id.localeCompare(b.inventory_item_id)
+          return cmp !== 0 ? cmp : a.location_id.localeCompare(b.location_id)
+        })
+
+      for (const pair of orderedPairs) {
+        if (pair.total === 0) {
+          continue
+        }
+        const updatedRow =
+          await this.inventoryLevelService_.atomicIncrementReservedQuantity(
+            pair.inventory_item_id,
+            pair.location_id,
+            pair.total,
+            pair.requiredAvailable,
+            context
+          )
+        if (!updatedRow) {
+          throw new MedusaError(
+            MedusaError.Types.CONFLICT,
+            `Not enough stock available for item ${pair.inventory_item_id} at location ${pair.location_id}`,
+            MedusaError.Codes.INSUFFICIENT_INVENTORY
+          )
+        }
+      }
+    } else {
+      const levelAdjustmentUpdates = inventoryLevels.map((level) => {
+        const adj = adjustments
+          .get(level.inventory_item_id)
+          ?.get(level.location_id)
+
+        if (!adj || !adj.total) {
+          return
+        }
+
+        return {
+          id: level.id,
+          reserved_quantity: MathBN.add(level.reserved_quantity, adj.total),
+        }
+      })
+
+      await this.inventoryLevelService_.update(levelAdjustmentUpdates, context)
+    }
 
     return created
+  }
+
+  @InjectManager()
+  @EmitEvents()
+  async atomicDeductInventory(
+    input: AtomicDeductInventoryInput,
+    @MedusaContext() context: Context = {}
+  ): Promise<{ already_deducted: boolean; transactions: any[] }> {
+    const result = await this.atomicDeductInventory_(input, context)
+    const serialized = await this.baseRepository_.serialize<any[]>(
+      result.transactions
+    )
+    return {
+      already_deducted: result.already_deducted,
+      transactions: Array.isArray(serialized) ? serialized : [serialized],
+    }
+  }
+
+  @InjectTransactionManager()
+  async atomicDeductInventory_(
+    input: AtomicDeductInventoryInput,
+    @MedusaContext() context: Context = {}
+  ): Promise<{ already_deducted: boolean; transactions: any[] }> {
+    const reason = input.reason || "sale"
+    const lockKey = `inv_deduct:${input.reference_type}:${input.reference_id}:${reason}`
+
+    await this.inventoryLevelService_.acquireAdvisoryTransactionLock(
+      lockKey,
+      context
+    )
+
+    const existingTx = await this.inventoryTransactionService_.list(
+      {
+        reference_type: input.reference_type,
+        reference_id: input.reference_id,
+        reason,
+      },
+      { take: 1 },
+      context
+    )
+    if (Array.isArray(existingTx) && existingTx.length > 0) {
+      return { already_deducted: true, transactions: existingTx }
+    }
+
+    const items = (input.items ?? []).filter(
+      (i) => i.inventory_item_id && i.location_id && Number(i.quantity) > 0
+    )
+    if (items.length === 0) {
+      return { already_deducted: false, transactions: [] }
+    }
+
+    const pairs = items.map((i) => ({
+      inventory_item_id: i.inventory_item_id,
+      location_id: i.location_id,
+    }))
+    if (this.hasKnexTransaction(context)) {
+      await this.inventoryLevelService_.lockInventoryLevelsForUpdate(
+        pairs,
+        context
+      )
+    }
+
+    const uniqueLineItemIds = Array.from(
+      new Set(
+        items.flatMap((i) =>
+          Array.isArray(i.line_item_ids) ? i.line_item_ids.filter(Boolean) : []
+        )
+      )
+    )
+    if (uniqueLineItemIds.length > 0) {
+      await this.deleteReservationItemsByLineItem_(uniqueLineItemIds, context)
+      if (
+        this.hasKnexTransaction(context) &&
+        typeof (context.transactionManager as any)?.flush === "function"
+      ) {
+        await (context.transactionManager as any).flush()
+      }
+    }
+
+    const aggregated = new Map<
+      string,
+      {
+        inventory_item_id: string
+        location_id: string
+        totalQty: number
+        requiredAvailable: number
+        items: AtomicDeductInventoryItemInput[]
+      }
+    >()
+
+    for (const item of items) {
+      const qty = Math.max(0, Math.floor(Number(item.quantity)))
+      if (qty <= 0) continue
+      const key = `${item.inventory_item_id}:${item.location_id}`
+      const existing = aggregated.get(key)
+      if (existing) {
+        existing.totalQty += qty
+        if (!item.allow_backorder) {
+          existing.requiredAvailable += qty
+        }
+        existing.items.push({ ...item, quantity: qty })
+      } else {
+        aggregated.set(key, {
+          inventory_item_id: item.inventory_item_id,
+          location_id: item.location_id,
+          totalQty: qty,
+          requiredAvailable: item.allow_backorder ? 0 : qty,
+          items: [{ ...item, quantity: qty }],
+        })
+      }
+    }
+
+    const sortedGroups = Array.from(aggregated.values()).sort((a, b) => {
+      const cmp = a.inventory_item_id.localeCompare(b.inventory_item_id)
+      return cmp !== 0 ? cmp : a.location_id.localeCompare(b.location_id)
+    })
+
+    const txRecords: CreateInventoryTransactionInput[] = []
+
+    if (this.hasKnexTransaction(context)) {
+      for (const group of sortedGroups) {
+        const deducted =
+          await this.inventoryLevelService_.atomicDeductStockedQuantity(
+            group.inventory_item_id,
+            group.location_id,
+            group.totalQty,
+            group.requiredAvailable,
+            context
+          )
+
+        if (!deducted) {
+          throw new MedusaError(
+            MedusaError.Types.CONFLICT,
+            `Not enough stock available for item ${group.inventory_item_id} at location ${group.location_id}`,
+            MedusaError.Codes.INSUFFICIENT_INVENTORY
+          )
+        }
+
+        let runningBefore = deducted.quantityBefore
+        for (const item of group.items) {
+          const runningAfter = runningBefore - item.quantity
+          txRecords.push({
+            inventory_item_id: item.inventory_item_id,
+            inventory_level_id:
+              item.inventory_level_id ?? deducted.row.id ?? null,
+            product_id: item.product_id ?? null,
+            variant_id: item.variant_id ?? null,
+            location_id: item.location_id,
+            quantity_before: runningBefore,
+            quantity_change: -item.quantity,
+            quantity_after: runningAfter,
+            type: "decrease",
+            reason,
+            note:
+              item.note ??
+              input.note ??
+              `Order ${input.reference_id} completed`,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            created_by: input.created_by ?? "system",
+          })
+          runningBefore = runningAfter
+        }
+      }
+    } else {
+      const levels = await this.ensureInventoryLevels(
+        sortedGroups.map((g) => ({
+          inventory_item_id: g.inventory_item_id,
+          location_id: g.location_id,
+          quantity: g.requiredAvailable,
+          allow_backorder: g.requiredAvailable === 0,
+        })),
+        { validateQuantityAtLocation: true },
+        context
+      )
+
+      const levelByKey = new Map<string, InventoryTypes.InventoryLevelDTO>(
+        levels.map((l) => [`${l.inventory_item_id}:${l.location_id}`, l])
+      )
+
+      const levelUpdates: Array<{ id: string; stocked_quantity: number }> = []
+      for (const group of sortedGroups) {
+        const level = levelByKey.get(
+          `${group.inventory_item_id}:${group.location_id}`
+        )!
+        const currentStocked = Number(level.stocked_quantity ?? 0)
+        const currentReserved = Number(level.reserved_quantity ?? 0)
+        const available = currentStocked - currentReserved
+        if (
+          group.requiredAvailable > 0 &&
+          (available < group.requiredAvailable ||
+            currentStocked < group.requiredAvailable)
+        ) {
+          throw new MedusaError(
+            MedusaError.Types.CONFLICT,
+            `Not enough stock available for item ${group.inventory_item_id} at location ${group.location_id}`,
+            MedusaError.Codes.INSUFFICIENT_INVENTORY
+          )
+        }
+
+        const resultingStock = currentStocked - group.totalQty
+        levelUpdates.push({
+          id: level.id,
+          stocked_quantity: resultingStock,
+        })
+
+        let runningBefore = currentStocked
+        for (const item of group.items) {
+          const runningAfter = runningBefore - item.quantity
+          txRecords.push({
+            inventory_item_id: item.inventory_item_id,
+            inventory_level_id: item.inventory_level_id ?? level.id ?? null,
+            product_id: item.product_id ?? null,
+            variant_id: item.variant_id ?? null,
+            location_id: item.location_id,
+            quantity_before: runningBefore,
+            quantity_change: -item.quantity,
+            quantity_after: runningAfter,
+            type: "decrease",
+            reason,
+            note:
+              item.note ??
+              input.note ??
+              `Order ${input.reference_id} completed`,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            created_by: input.created_by ?? "system",
+          })
+          runningBefore = runningAfter
+        }
+      }
+
+      if (levelUpdates.length > 0) {
+        await this.inventoryLevelService_.update(levelUpdates, context)
+      }
+    }
+
+    const createdTx =
+      txRecords.length > 0
+        ? await this.inventoryTransactionService_.create(txRecords, context)
+        : []
+
+    return {
+      already_deducted: false,
+      transactions: Array.isArray(createdTx) ? createdTx : [createdTx],
+    }
   }
 
   // @ts-expect-error
@@ -1029,6 +1386,13 @@ export default class InventoryModuleService
     adjustment: BigNumberInput,
     @MedusaContext() context: Context = {}
   ): Promise<InferEntityType<typeof InventoryLevel>> {
+    if (this.hasKnexTransaction(context)) {
+      await this.inventoryLevelService_.lockInventoryLevelsForUpdate(
+        [{ inventory_item_id: inventoryItemId, location_id: locationId }],
+        context
+      )
+    }
+
     const [inventoryLevel] = await this.inventoryLevelService_.list(
       { inventory_item_id: inventoryItemId, location_id: locationId },
       {},

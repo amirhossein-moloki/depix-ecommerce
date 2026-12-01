@@ -10,6 +10,11 @@ import {
   WithAdditionalData,
 } from "../../utils/validators"
 
+export const AdminBlockCustomer = z.object({
+  reason: z.string().max(500).nullish(),
+})
+export type AdminBlockCustomerType = z.infer<typeof AdminBlockCustomer>
+
 export const AdminCustomerParams = createSelectParams()
 
 export const AdminCustomerGroupInCustomerParams = z.object({
@@ -26,6 +31,8 @@ export const AdminCustomersParamsFields = z.object({
     .union([z.string(), z.array(z.string()), createOperatorMap()])
     .optional(),
   email: z.union([z.string(), z.array(z.string())]).optional(),
+  phone: z.union([z.string(), z.array(z.string())]).optional(),
+  is_blocked: booleanString().optional(),
   groups: z
     .union([
       AdminCustomerGroupInCustomerParams,

@@ -82,7 +82,7 @@ export const adminShippingOptionRoutesMiddlewares: MiddlewareRoute[] = [
     ],
   },
   {
-    method: ["POST"],
+    method: ["POST", "PUT", "PATCH"],
     matcher: "/admin/shipping-options/:id",
     middlewares: [
       validateAndTransformBody(AdminUpdateShippingOption),

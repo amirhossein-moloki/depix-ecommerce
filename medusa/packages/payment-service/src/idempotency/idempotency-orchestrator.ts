@@ -54,7 +54,18 @@ export class IdempotencyOrchestrator {
       status: IdempotencyStatus.PENDING,
     });
 
-    await this.repository.save(pendingRecord);
+    const saved = await this.repository.save(pendingRecord);
+    if (saved.id !== pendingRecord.id) {
+      if (saved.status === IdempotencyStatus.COMPLETED) {
+        return saved.result as T;
+      }
+      if (saved.status === IdempotencyStatus.PENDING) {
+        throw new ConcurrencyError(
+          `Operation with idempotency key '${key}' in scope '${scope}' is currently in progress`,
+          { scope, key },
+        );
+      }
+    }
 
     try {
       const result = await fn();

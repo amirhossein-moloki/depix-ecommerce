@@ -24,11 +24,16 @@ export const POST = async (
     )
   }
 
+  const actorId =
+    req.auth_context?.actor_id || req.auth_context?.auth_identity_id || "admin"
+
   const staged = stageTicketAttachment({
     originalname: file.originalname,
     mimetype: file.mimetype,
     size: file.size,
     buffer: file.buffer,
+    owner_id: actorId,
+    owner_type: "user",
   })
 
   res.status(201).json({

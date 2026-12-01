@@ -3,6 +3,7 @@ import {
   validateAndTransformBody,
 } from "@medusajs/framework/http"
 import { z } from "@medusajs/framework/zod"
+import { adminLoginRateLimiter } from "../../utils/rate-limit"
 
 export const AdminLoginBody = z
   .object({
@@ -18,7 +19,10 @@ export const adminAuthRoutesMiddlewares: MiddlewareRoute[] = [
   {
     method: ["POST"],
     matcher: "/admin/auth/login",
-    middlewares: [validateAndTransformBody(AdminLoginBody)],
+    middlewares: [
+      adminLoginRateLimiter,
+      validateAndTransformBody(AdminLoginBody),
+    ],
   },
   {
     method: ["POST"],

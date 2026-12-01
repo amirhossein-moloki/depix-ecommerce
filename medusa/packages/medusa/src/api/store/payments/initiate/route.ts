@@ -14,11 +14,18 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
       idempotency_key?: string
     }
 
+  const headerIdempotencyKey = req.headers?.["idempotency-key"]
+  const effectiveIdempotencyKey =
+    idempotency_key ||
+    (typeof headerIdempotencyKey === "string" && headerIdempotencyKey.trim()
+      ? headerIdempotencyKey.trim()
+      : undefined)
+
   const result = await initiateGatewayPayment(req.scope, {
     cartId: cart_id,
     provider,
     callbackUrl: callback_url,
-    idempotencyKey: idempotency_key,
+    idempotencyKey: effectiveIdempotencyKey,
     customerId: (req as AuthenticatedMedusaRequest).auth_context?.actor_id,
   })
 

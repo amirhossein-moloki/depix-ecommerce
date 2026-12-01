@@ -2,6 +2,14 @@ import { MedusaError, Modules } from "@medusajs/framework/utils"
 import { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 
 export const GET = async (req: AuthenticatedMedusaRequest, res: MedusaResponse) => {
+  const customerId = req.auth_context?.actor_id
+  if (!customerId) {
+    throw new MedusaError(
+      MedusaError.Types.UNAUTHORIZED,
+      "Authentication required to view order invoice."
+    )
+  }
+
   const orderId = req.params.id
   const orderService = req.scope.resolve<any>(Modules.ORDER)
   const invoiceService = req.scope.resolve<any>(Modules.INVOICE)
@@ -16,8 +24,7 @@ export const GET = async (req: AuthenticatedMedusaRequest, res: MedusaResponse) 
     )
   }
 
-  const customerId = req.auth_context?.actor_id
-  if (order.customer_id && order.customer_id !== customerId) {
+  if (!order.customer_id || order.customer_id !== customerId) {
     throw new MedusaError(
       MedusaError.Types.NOT_FOUND,
       `Invoice not found for order ${orderId}`

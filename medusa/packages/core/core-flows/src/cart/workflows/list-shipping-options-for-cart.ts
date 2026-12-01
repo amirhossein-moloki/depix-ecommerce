@@ -296,6 +296,7 @@ export const listShippingOptionsForCartWorkflow = createWorkflow(
         "shipping_profile_id",
         "provider_id",
         "data",
+        "metadata",
         "service_zone.fulfillment_set_id",
         "service_zone.fulfillment_set.type",
         "service_zone.fulfillment_set.location.id",
@@ -327,7 +328,9 @@ export const listShippingOptionsForCartWorkflow = createWorkflow(
     const shippingOptionsWithPrice = transform(
       { shippingOptions, cart },
       ({ shippingOptions, cart }) =>
-        shippingOptions.map((shippingOption) => {
+        shippingOptions
+          .filter((shippingOption) => shippingOption?.metadata?.is_active !== false)
+          .map((shippingOption) => {
           const price = shippingOption.calculated_price
 
           const locationId =

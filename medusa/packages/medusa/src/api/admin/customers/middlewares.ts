@@ -2,6 +2,7 @@ import * as QueryConfig from "./query-config"
 import { Entities } from "./query-config"
 
 import {
+  AdminBlockCustomer,
   AdminCreateCustomer,
   AdminCreateCustomerAddress,
   AdminCustomerAddressesParams,
@@ -74,10 +75,43 @@ export const adminCustomerRoutesMiddlewares: MiddlewareRoute[] = [
     ],
   },
   {
-    method: ["POST"],
+    method: ["POST", "PATCH"],
     matcher: "/admin/customers/:id",
     middlewares: [
       validateAndTransformBody(AdminUpdateCustomer),
+      validateAndTransformQuery(
+        AdminCustomerParams,
+        QueryConfig.retrieveTransformQueryConfig
+      ),
+    ],
+    policies: [
+      {
+        resource: Entities.customer,
+        operation: PolicyOperation.update,
+      },
+    ],
+  },
+  {
+    method: ["POST"],
+    matcher: "/admin/customers/:id/block",
+    middlewares: [
+      validateAndTransformBody(AdminBlockCustomer),
+      validateAndTransformQuery(
+        AdminCustomerParams,
+        QueryConfig.retrieveTransformQueryConfig
+      ),
+    ],
+    policies: [
+      {
+        resource: Entities.customer,
+        operation: PolicyOperation.update,
+      },
+    ],
+  },
+  {
+    method: ["POST"],
+    matcher: "/admin/customers/:id/unblock",
+    middlewares: [
       validateAndTransformQuery(
         AdminCustomerParams,
         QueryConfig.retrieveTransformQueryConfig

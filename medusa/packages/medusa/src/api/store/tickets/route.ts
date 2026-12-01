@@ -4,6 +4,7 @@ import { MedusaError, Modules } from "@medusajs/framework/utils"
 import {
   enrichTicketsWithCustomer,
   enrichTicketWithCustomer,
+  resolveStagedAttachments,
 } from "../../admin/tickets/helpers"
 
 export const GET = async (
@@ -85,7 +86,38 @@ export const POST = async (
     product_id,
     priority,
     attachments,
+    attachment_ids,
   } = body || {}
+
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      if (att && typeof att === "object" && "storage_path" in att) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "Direct storage_path in attachments is not allowed. Upload files via /store/support/attachments and pass attachment_ids."
+        )
+      }
+    }
+  }
+
+  const normalizedAttachmentIds: string[] = [
+    ...(Array.isArray(attachment_ids) ? attachment_ids : []),
+    ...(Array.isArray(attachments)
+      ? attachments
+          .map((a: any) =>
+            typeof a === "string" ? a : a?.attachment_id ?? a?.id
+          )
+          .filter(Boolean)
+      : []),
+  ]
+
+  const resolvedAttachments =
+    normalizedAttachmentIds.length > 0
+      ? resolveStagedAttachments(normalizedAttachmentIds, {
+          ownerId: customerId,
+          ownerType: "customer",
+        })
+      : []
 
   const { result: ticket } = await createTicketWorkflow(req.scope).run({
     input: {
@@ -96,7 +128,7 @@ export const POST = async (
       order_id: order_id || null,
       product_id: product_id || null,
       priority: priority || "normal",
-      attachments: attachments || [],
+      attachments: resolvedAttachments,
     },
   })
 

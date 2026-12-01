@@ -236,12 +236,15 @@ describe("Storefront Free Shipping, Discounts, Tickets & Admin Orders Fixes", ()
 
   describe("Admin Support Tickets Fixes", () => {
     it("uploads attachment and sends admin message with sender_type=admin and sender_name", async () => {
+      const pngHeader = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      ])
       const uploadReq: any = {
         file: {
           originalname: "receipt.png",
           mimetype: "image/png",
-          size: 4,
-          buffer: Buffer.from("test"),
+          size: pngHeader.length,
+          buffer: pngHeader,
         },
       }
       const uploadRes: any = {

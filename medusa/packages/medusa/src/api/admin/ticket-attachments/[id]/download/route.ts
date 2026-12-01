@@ -1,6 +1,7 @@
 import { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
 import * as fs from "fs"
+import { isPathWithinTicketAttachmentsDir } from "../../../tickets/helpers"
 
 export const GET = async (
   req: AuthenticatedMedusaRequest,
@@ -25,7 +26,15 @@ export const GET = async (
   }
 
   const filePath = attachment.storage_path
-  if (fs.existsSync(filePath)) {
+  if (filePath && fs.existsSync(filePath)) {
+    if (!isPathWithinTicketAttachmentsDir(filePath)) {
+      throw new MedusaError(
+        MedusaError.Types.FORBIDDEN,
+        "Invalid attachment storage path"
+      )
+    }
+    res.setHeader("X-Content-Type-Options", "nosniff")
+    res.setHeader("Cache-Control", "private, no-store")
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="${encodeURIComponent(attachment.original_filename)}"`
@@ -39,6 +48,5 @@ export const GET = async (
     original_filename: attachment.original_filename,
     mime_type: attachment.mime_type,
     file_size: attachment.file_size,
-    storage_path: attachment.storage_path,
   })
 }

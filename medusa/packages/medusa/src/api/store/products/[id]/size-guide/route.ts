@@ -14,8 +14,8 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
     )
   }
 
-  const [guides] = await sizeGuideService.listProductSizeGuides({ product_id: product.id })
-  const size_guide = guides[0] || null
+  const guides = await sizeGuideService.listProductSizeGuides({ product_id: product.id })
+  const size_guide = (Array.isArray(guides) ? guides[0] : null) || null
 
   // Return public size guide payload without administrative metadata
   if (!size_guide) {

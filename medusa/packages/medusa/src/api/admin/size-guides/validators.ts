@@ -1,4 +1,5 @@
 import { z } from "@medusajs/framework/zod"
+import { safeHttpUrl } from "../../utils/common-validators"
 import { createFindParams } from "../../utils/validators"
 
 export const SizeGuideColumnSchema = z.object({
@@ -101,7 +102,7 @@ export const AdminUpsertProductSizeGuide = z
     notes: z.string().nullable().optional(),
     source_template_id: z.string().nullable().optional(),
     image_id: z.string().nullable().optional(),
-    image_url: z.string().nullable().optional(),
+    image_url: safeHttpUrl.nullable().optional(),
     metadata: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .strict()

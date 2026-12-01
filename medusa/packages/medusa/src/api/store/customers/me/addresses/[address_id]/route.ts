@@ -63,6 +63,8 @@ export const POST = async (
   res.status(200).json({ customer })
 }
 
+export const PATCH = POST
+
 export const DELETE = async (
   req: AuthenticatedMedusaRequest<{}, HttpTypes.SelectParams>,
   res: MedusaResponse<HttpTypes.StoreCustomerAddressDeleteResponse>
@@ -78,7 +80,7 @@ export const DELETE = async (
   const customer = await refetchCustomer(id, req.scope, req.queryConfig.fields)
 
   res.status(200).json({
-    id,
+    id: req.params.address_id,
     object: "address",
     deleted: true,
     parent: customer,

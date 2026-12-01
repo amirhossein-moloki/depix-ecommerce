@@ -61,7 +61,7 @@ export const AdminInspectReturn = z.object({
 export type AdminInspectReturnType = z.infer<typeof AdminInspectReturn>
 
 export const AdminRefundReturn = z.object({
-  amount_irr: z.number().nonnegative(),
+  amount_irr: z.number().positive(),
   reference_id: z.string().min(1),
   note: z.string().nullish(),
 })
@@ -101,6 +101,7 @@ export type AdminPostOrderExchangesReqSchemaType = z.infer<
 export const AdminPostReceiveReturnsReqSchema = z.object({
   internal_note: z.string().optional(),
   description: z.string().optional(),
+  received_at: z.union([z.string(), z.date()]).nullish(),
   metadata: z.record(z.string(), z.unknown()).nullish(),
 })
 export type AdminPostReceiveReturnsReqSchemaType = z.infer<

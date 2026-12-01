@@ -416,6 +416,26 @@ export class PaymentApplicationService {
     );
 
     let updatedPayment = payment;
+    if (
+      response.success &&
+      response.status === PaymentStatus.SUCCESS &&
+      response.amount !== undefined &&
+      response.amount !== null
+    ) {
+      if (
+        !Number.isFinite(Number(response.amount)) ||
+        Number(response.amount) !== Number(payment.amount)
+      ) {
+        throw new ValidationError(
+          'Gateway inquired amount does not match payment amount',
+          {
+            paymentId: payment.id,
+            expectedAmount: payment.amount,
+            inquiredAmount: response.amount,
+          },
+        );
+      }
+    }
     if (response.success && response.status && response.status !== payment.status) {
       payment.transitionTo(response.status);
       updatedPayment = await this.paymentRepo.update(payment, payment.version);
@@ -492,11 +512,15 @@ export class PaymentApplicationService {
 
     const scope = `verify_payment:${payment.id}`;
     const key = input.idempotencyKey || `verify_${payment.id}`;
+    const canonicalVerifyPayload = {
+      paymentId: payment.id,
+      gatewayTransactionId: input.gatewayTransactionId ?? undefined,
+    };
 
     return this.idempotencyOrchestrator.executeIdempotent<VerifyPaymentOutput>(
       scope,
       key,
-      input,
+      canonicalVerifyPayload,
       async () => {
         if (!payment.gateway) {
           throw new ValidationError('Gateway is not associated with payment');

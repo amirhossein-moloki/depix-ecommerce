@@ -9,7 +9,10 @@ import {
 } from "@medusajs/framework/utils"
 import { refetchCart } from "../../helpers"
 import { defaultStoreCartFields } from "../../query-config"
-import { isCartEligibleForFreeShipping } from "../../../shipping-options/free-shipping"
+import {
+  getActiveFreeShippingStatus,
+  isTabrizShippingAddress,
+} from "../../../shipping-options/free-shipping"
 import {
   computeCartWeightAndValue,
   fetchPostexQuoteIrr,
@@ -99,11 +102,31 @@ export const POST = async (
     const rawData = (option.data ?? {}) as Record<string, unknown>
 
     if (kind === "postex_post") {
-      const rawCityCode =
-        rawData.to_city_code ??
-        rawData.city_code ??
+      const addressCityCode = Number(
         existingCart.shipping_address?.metadata?.city_code
-      const toCityCode = Number(rawCityCode)
+      )
+      const requestedCityCode =
+        rawData.to_city_code ?? rawData.city_code ?? undefined
+      const parsedRequestedCityCode =
+        requestedCityCode !== undefined ? Number(requestedCityCode) : NaN
+
+      if (
+        Number.isFinite(addressCityCode) &&
+        addressCityCode > 0 &&
+        Number.isFinite(parsedRequestedCityCode) &&
+        parsedRequestedCityCode > 0 &&
+        parsedRequestedCityCode !== addressCityCode
+      ) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "کد شهر مقصد با آدرس ارسال ثبت‌شده روی سبد خرید مطابقت ندارد."
+        )
+      }
+
+      const toCityCode =
+        Number.isFinite(addressCityCode) && addressCityCode > 0
+          ? addressCityCode
+          : parsedRequestedCityCode
 
       if (!Number.isFinite(toCityCode) || toCityCode <= 0) {
         throw new MedusaError(
@@ -131,16 +154,20 @@ export const POST = async (
             : undefined,
       })
 
-      const isFreeShipping = await isCartEligibleForFreeShipping(
+      const freeShippingStatus = await getActiveFreeShippingStatus(
         req.scope,
         cartId
       )
+      const isFreeShipping = Boolean(freeShippingStatus.status.is_eligible)
+      const eligibleRuleId = freeShippingStatus.eligibleRule?.id ?? null
       const finalAmountIrr = isFreeShipping ? 0 : quotedAmountIrr
 
       cartMetadataPatch = {
         shipping_method_code: "postex_post",
         shipping_payment_type: "prepaid",
         shipping_note: null,
+        free_shipping_rule_id: isFreeShipping ? eligibleRuleId : null,
+        free_shipping_applied: isFreeShipping,
       }
 
       preparedOptions.push({
@@ -154,13 +181,42 @@ export const POST = async (
           to_city_code: toCityCode,
           quoted_amount_irr: quotedAmountIrr,
           is_free_shipping: isFreeShipping,
+          free_shipping_rule_id: isFreeShipping ? eligibleRuleId : null,
         },
       })
     } else if (kind === "tabriz_courier") {
+      const hasAddressCity = Boolean(
+        existingCart.shipping_address?.city ||
+          existingCart.shipping_address?.metadata?.city_code
+      )
+      if (
+        hasAddressCity &&
+        !isTabrizShippingAddress(existingCart.shipping_address)
+      ) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "ارسال پیک داخل شهر تبریز فقط برای آدرس‌های شهر تبریز مجاز است."
+        )
+      }
+
+      const requestedCityCode =
+        rawData.to_city_code ?? rawData.city_code ?? undefined
+      if (
+        requestedCityCode !== undefined &&
+        Number(requestedCityCode) !== 128
+      ) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          "ارسال پیک داخل شهر تبریز فقط برای شهر تبریز (کد 128) مجاز است."
+        )
+      }
+
       cartMetadataPatch = {
         shipping_method_code: "tabriz_courier",
         shipping_payment_type: "pay_on_delivery",
         shipping_note: TABRIZ_COURIER_NOTE,
+        free_shipping_rule_id: null,
+        free_shipping_applied: false,
       }
 
       preparedOptions.push({
@@ -176,7 +232,10 @@ export const POST = async (
         },
       })
     } else {
-      if (existingCart.metadata?.shipping_method_code === "tabriz_courier") {
+      if (
+        existingCart.metadata?.shipping_method_code === "tabriz_courier" ||
+        existingCart.metadata?.shipping_method_code === "postex_post"
+      ) {
         cartMetadataPatch = {
           shipping_method_code: null,
           shipping_payment_type: null,
@@ -230,19 +289,26 @@ export const POST = async (
       }))
     )
   } else {
-    // Sync dynamic amounts (e.g. Postex quote or Tabriz courier 0 IRR) onto the newly attached shipping method
+    // Sync dynamic amounts (Postex quote, Tabriz courier 0 IRR, and FreeShippingRule on standard options)
     const dynamicOptions = preparedOptions.filter(
       (o) => o.dynamicAmountIrr !== undefined
     )
+    const standardOptions = preparedOptions.filter((o) => o.kind === "standard")
+
     if (
-      dynamicOptions.length > 0 &&
+      (dynamicOptions.length > 0 || standardOptions.length > 0) &&
       typeof cartService.updateShippingMethods === "function"
     ) {
       const refreshed = await cartService
         .retrieveCart(cartId, { relations: ["shipping_methods"] })
         .catch(() => null)
       const methods = refreshed?.shipping_methods ?? []
-      const updates: Array<{ id: string; amount: number; data?: Record<string, unknown> }> = []
+      const updates: Array<{
+        id: string
+        amount: number
+        data?: Record<string, unknown>
+      }> = []
+
       for (const opt of dynamicOptions) {
         const matched = methods.find(
           (m: any) => m.shipping_option_id === opt.id
@@ -255,6 +321,46 @@ export const POST = async (
           })
         }
       }
+
+      if (standardOptions.length > 0) {
+        const freeShippingStatus = await getActiveFreeShippingStatus(
+          req.scope,
+          cartId
+        )
+        const isFree = Boolean(freeShippingStatus.status.is_eligible)
+        const eligibleRuleId = freeShippingStatus.eligibleRule?.id ?? null
+
+        if (isFree) {
+          cartMetadataPatch = {
+            ...(cartMetadataPatch ?? {}),
+            free_shipping_rule_id: eligibleRuleId,
+            free_shipping_applied: true,
+          }
+        }
+
+        for (const opt of standardOptions) {
+          const matched = methods.find(
+            (m: any) => m.shipping_option_id === opt.id
+          )
+          if (matched?.id) {
+            const originalAmount = Math.max(
+              0,
+              Math.round(Number(matched.amount ?? matched.raw_amount ?? 0))
+            )
+            updates.push({
+              id: matched.id,
+              amount: isFree ? 0 : originalAmount,
+              data: {
+                ...(matched.data ?? opt.data ?? {}),
+                original_amount_irr: originalAmount,
+                is_free_shipping: isFree,
+                free_shipping_rule_id: isFree ? eligibleRuleId : null,
+              },
+            })
+          }
+        }
+      }
+
       if (updates.length > 0) {
         await cartService.updateShippingMethods(updates)
       }

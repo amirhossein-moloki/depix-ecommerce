@@ -74,10 +74,26 @@ export async function syncAdminEmailPassCredentials(
   if (params.password) {
     const targetEntityId = nextEmail || prevEmail
     if (targetEntityId) {
-      await authService.updateProvider("emailpass", {
-        entity_id: targetEntityId,
-        password: params.password,
-      })
+      try {
+        await authService.updateProvider("emailpass", {
+          entity_id: targetEntityId,
+          password: params.password,
+        })
+      } catch (err) {
+        if (typeof authService.register === "function") {
+          const registered = await authService.register("emailpass", {
+            body: {
+              email: targetEntityId,
+              password: params.password,
+            },
+          })
+          if (registered && !registered.success) {
+            throw err
+          }
+        } else {
+          throw err
+        }
+      }
     }
   }
 }

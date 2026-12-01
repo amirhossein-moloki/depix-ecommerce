@@ -16,12 +16,26 @@ import {
   ResetPasswordRequest,
 } from "./validators"
 import { SendOtpRequest, VerifyOtpRequest } from "./phone/validators"
+import {
+  adminLoginRateLimiter,
+  otpSendRateLimiter,
+  otpVerifyRateLimiter,
+} from "../utils/rate-limit"
 
 export const authRoutesMiddlewares: MiddlewareRoute[] = [
   {
     method: ["POST"],
     matcher: "/auth/phone/send-otp",
     middlewares: [
+      otpSendRateLimiter,
+      validateAndTransformBody(SendOtpRequest),
+    ],
+  },
+  {
+    method: ["POST"],
+    matcher: "/store/auth/otp/send",
+    middlewares: [
+      otpSendRateLimiter,
       validateAndTransformBody(SendOtpRequest),
     ],
   },
@@ -29,7 +43,24 @@ export const authRoutesMiddlewares: MiddlewareRoute[] = [
     method: ["POST"],
     matcher: "/auth/phone/verify",
     middlewares: [
+      otpVerifyRateLimiter,
       validateAndTransformBody(VerifyOtpRequest),
+    ],
+  },
+  {
+    method: ["POST"],
+    matcher: "/store/auth/otp/verify",
+    middlewares: [
+      otpVerifyRateLimiter,
+      validateAndTransformBody(VerifyOtpRequest),
+    ],
+  },
+  {
+    method: ["POST"],
+    matcher: "/auth/user/emailpass",
+    middlewares: [
+      adminLoginRateLimiter,
+      validateScopeProviderAssociation(),
     ],
   },
   {

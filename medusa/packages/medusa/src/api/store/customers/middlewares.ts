@@ -12,6 +12,7 @@ import {
 
 import { MiddlewareRoute } from "@medusajs/framework/http"
 import { authenticate } from "../../../utils/middlewares/authenticate-middleware"
+import { rejectBlockedCustomer } from "../../utils/reject-blocked-customer"
 import {
   validateAndTransformBody,
   validateAndTransformQuery,
@@ -35,7 +36,10 @@ export const storeCustomerRoutesMiddlewares: MiddlewareRoute[] = [
   {
     method: "ALL",
     matcher: "/store/customers/me*",
-    middlewares: [authenticate("customer", ["session", "bearer"])],
+    middlewares: [
+      authenticate("customer", ["session", "bearer"]),
+      rejectBlockedCustomer,
+    ],
   },
   {
     method: ["GET"],
@@ -90,7 +94,7 @@ export const storeCustomerRoutesMiddlewares: MiddlewareRoute[] = [
     ],
   },
   {
-    method: ["POST"],
+    method: ["POST", "PATCH"],
     matcher: "/store/customers/me/addresses/:address_id",
     middlewares: [
       validateAndTransformBody(StoreUpdateCustomerAddress),
