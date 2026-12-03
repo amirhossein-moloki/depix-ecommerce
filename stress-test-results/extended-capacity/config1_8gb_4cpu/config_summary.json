@@ -1,0 +1,60 @@
+{
+  "config": {
+    "id": "config1_8gb_4cpu",
+    "label": "8 GB RAM / 4 CPU",
+    "ram_mb": 8192,
+    "cpus": 4.0
+  },
+  "status": "completed",
+  "startup_s": 6.3,
+  "max_stable_vus": 0,
+  "first_unstable_vus": 200,
+  "stages": [
+    {
+      "vus_actual": 200,
+      "total_reqs": 8476,
+      "ok_reqs": 8448,
+      "failed_reqs": 28,
+      "err_timeout": 0,
+      "err_4xx": 0,
+      "err_5xx": 28,
+      "rps": 235.71,
+      "err_pct": 0.33,
+      "avg_ms": 727.65,
+      "p95_ms": 2364.7,
+      "p99_ms": 4818.09,
+      "restarts": 0,
+      "oom_kills": 0,
+      "stable": false,
+      "violations": [
+        "p95=2364.7ms >= 2000ms"
+      ],
+      "stage": "stage_200vus",
+      "vus_target": 200,
+      "is_repeat": false
+    },
+    {
+      "vus_actual": 200,
+      "total_reqs": 6984,
+      "ok_reqs": 6957,
+      "failed_reqs": 27,
+      "err_timeout": 0,
+      "err_4xx": 0,
+      "err_5xx": 27,
+      "rps": 191.19,
+      "err_pct": 0.387,
+      "avg_ms": 899.75,
+      "p95_ms": 2970.09,
+      "p99_ms": 4115.12,
+      "restarts": 0,
+      "oom_kills": 0,
+      "stable": false,
+      "violations": [
+        "p95=2970.1ms >= 2000ms"
+      ],
+      "stage": "stage_200vus_repeat",
+      "vus_target": 200,
+      "is_repeat": true
+    }
+  ]
+}

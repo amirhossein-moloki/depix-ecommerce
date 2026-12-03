@@ -1,0 +1,43 @@
+{
+  "stage": "stage_175vus_r2",
+  "vus": 175,
+  "total_reqs": 6803,
+  "rps": 214.69,
+  "avg_ms": 680.8,
+  "p50_ms": 442.65,
+  "p90_ms": 1511.87,
+  "p95_ms": 2054.44,
+  "p99_ms": 9909.82,
+  "err_pct": 0.853,
+  "failed_reqs": 58,
+  "err_timeout": 54,
+  "err_4xx": 0,
+  "err_5xx": 4,
+  "svc_cpu_avg": {
+    "medusa": 5.47,
+    "blog": 46.28,
+    "postgres": 0.06,
+    "redis": 1.05,
+    "nginx": 2.57,
+    "blog-celery-worker": 3.52,
+    "blog-celery-beat": 0.17
+  },
+  "svc_ram_peak": {
+    "medusa": 572.2,
+    "blog": 350.7,
+    "postgres": 136.5,
+    "redis": 9.7,
+    "nginx": 30.6,
+    "blog-celery-worker": 203.6,
+    "blog-celery-beat": 88.2
+  },
+  "total_cpu_avg": 59.12,
+  "total_ram_peak": 1391.4,
+  "pg_conns_max": 10,
+  "pg_active_max": 1,
+  "rd_ops_avg": 57.8,
+  "rd_mem_mb": 2.14,
+  "restarts": 0,
+  "ooms": 0,
+  "stable": false
+}

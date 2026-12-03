@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-12-03T11:32:50.758602+00:00",
+  "os": "Linux-7.3.4-1-cachyos-x86_64-with-glibc2.44",
+  "kernel": "7.3.4-1-cachyos",
+  "arch": "x86_64",
+  "cpu_model": "11th Gen Intel(R) Core(TM) i5-11400 @ 2.60GHz",
+  "cpu_cores": 12,
+  "total_ram_mb": 15785.9,
+  "available_ram_mb": 10301.7,
+  "total_swap_mb": 15785.0,
+  "docker_version": "Docker version 29.9.3, build 5457199aa5",
+  "compose_version": "Docker Compose version 5.7.1"
+}

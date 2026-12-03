@@ -1,0 +1,687 @@
+[
+  {
+    "elapsed_s": 0.0,
+    "host": {
+      "host_cpu_pct": 0.0,
+      "mem_available_mb": 9549.8,
+      "mem_used_mb": 6236.1,
+      "swap_used_pct": 1.03,
+      "load_1m": 3.28
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 0.01,
+        "mem_used_mb": 975.8,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 18.15,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 0.04,
+        "mem_used_mb": 245.9,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 10.67,
+        "pids": 9
+      },
+      "postgres": {
+        "cpu_pct": 0.02,
+        "mem_used_mb": 57.73,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 2.51,
+        "pids": 14
+      },
+      "redis": {
+        "cpu_pct": 0.92,
+        "mem_used_mb": 8.88,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.16,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 3.46,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 0.9,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.27,
+        "mem_used_mb": 156.8,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.41,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 87.91,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.89,
+        "pids": 2
+      }
+    },
+    "postgres": {
+      "total_conns": 14,
+      "active_conns": 1,
+      "query_latency_ms": 51.7,
+      "ok": true
+    },
+    "redis": {
+      "connected_clients": 21,
+      "used_memory": 1697256,
+      "instantaneous_ops_per_sec": 1,
+      "keyspace_hits": 9,
+      "keyspace_misses": 50
+    }
+  },
+  {
+    "elapsed_s": 4.12,
+    "host": {
+      "host_cpu_pct": 19.66,
+      "mem_available_mb": 9787.6,
+      "mem_used_mb": 5998.3,
+      "swap_used_pct": 1.03,
+      "load_1m": 3.25
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 17.86,
+        "mem_used_mb": 549.3,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.22,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 152.45,
+        "mem_used_mb": 265.3,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.52,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 35.25,
+        "mem_used_mb": 71.16,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.09,
+        "pids": 18
+      },
+      "redis": {
+        "cpu_pct": 2.43,
+        "mem_used_mb": 8.95,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.17,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 5.42,
+        "mem_used_mb": 7.35,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 1.91,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.13,
+        "mem_used_mb": 156.5,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.38,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 87.91,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.89,
+        "pids": 2
+      }
+    },
+    "postgres": null,
+    "redis": null
+  },
+  {
+    "elapsed_s": 8.15,
+    "host": {
+      "host_cpu_pct": 33.38,
+      "mem_available_mb": 9914.0,
+      "mem_used_mb": 5871.9,
+      "swap_used_pct": 1.03,
+      "load_1m": 3.39
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 10.86,
+        "mem_used_mb": 564.5,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.5,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 150.88,
+        "mem_used_mb": 280.3,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 12.16,
+        "pids": 14
+      },
+      "postgres": {
+        "cpu_pct": 32.34,
+        "mem_used_mb": 71.05,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.08,
+        "pids": 18
+      },
+      "redis": {
+        "cpu_pct": 2.15,
+        "mem_used_mb": 8.96,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.17,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 4.16,
+        "mem_used_mb": 9.52,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.48,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.11,
+        "mem_used_mb": 156.5,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.38,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 87.91,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.89,
+        "pids": 2
+      }
+    },
+    "postgres": {
+      "total_conns": 18,
+      "active_conns": 2,
+      "query_latency_ms": 58.67,
+      "ok": true
+    },
+    "redis": {
+      "connected_clients": 28,
+      "used_memory": 1949600,
+      "instantaneous_ops_per_sec": 789,
+      "keyspace_hits": 2064,
+      "keyspace_misses": 3884
+    }
+  },
+  {
+    "elapsed_s": 12.29,
+    "host": {
+      "host_cpu_pct": 33.47,
+      "mem_available_mb": 10036.0,
+      "mem_used_mb": 5749.9,
+      "swap_used_pct": 1.03,
+      "load_1m": 3.92
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 14.68,
+        "mem_used_mb": 576.9,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.73,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 131.47,
+        "mem_used_mb": 267.2,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.6,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 39.42,
+        "mem_used_mb": 69.95,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.04,
+        "pids": 15
+      },
+      "redis": {
+        "cpu_pct": 2.57,
+        "mem_used_mb": 9.78,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.27,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 7.5,
+        "mem_used_mb": 9.81,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.55,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 1.6,
+        "mem_used_mb": 159.9,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.82,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 1.37,
+        "mem_used_mb": 88.16,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.96,
+        "pids": 2
+      }
+    },
+    "postgres": null,
+    "redis": null
+  },
+  {
+    "elapsed_s": 16.31,
+    "host": {
+      "host_cpu_pct": 27.07,
+      "mem_available_mb": 10069.1,
+      "mem_used_mb": 5716.8,
+      "swap_used_pct": 1.03,
+      "load_1m": 4.09
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 7.59,
+        "mem_used_mb": 578.0,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.75,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 146.7,
+        "mem_used_mb": 263.4,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.43,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 22.71,
+        "mem_used_mb": 69.14,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.0,
+        "pids": 15
+      },
+      "redis": {
+        "cpu_pct": 1.69,
+        "mem_used_mb": 9.06,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.18,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 2.62,
+        "mem_used_mb": 9.93,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.59,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 49.51,
+        "mem_used_mb": 181.2,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 23.59,
+        "pids": 6
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 88.11,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.95,
+        "pids": 2
+      }
+    },
+    "postgres": {
+      "total_conns": 15,
+      "active_conns": 3,
+      "query_latency_ms": 48.17,
+      "ok": true
+    },
+    "redis": {
+      "connected_clients": 32,
+      "used_memory": 2209904,
+      "instantaneous_ops_per_sec": 424,
+      "keyspace_hits": 3551,
+      "keyspace_misses": 6663
+    }
+  },
+  {
+    "elapsed_s": 20.44,
+    "host": {
+      "host_cpu_pct": 34.63,
+      "mem_available_mb": 9951.2,
+      "mem_used_mb": 5834.7,
+      "swap_used_pct": 1.03,
+      "load_1m": 4.24
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 12.61,
+        "mem_used_mb": 580.9,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.81,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 151.5,
+        "mem_used_mb": 265.2,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.51,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 37.03,
+        "mem_used_mb": 70.21,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.05,
+        "pids": 15
+      },
+      "redis": {
+        "cpu_pct": 2.43,
+        "mem_used_mb": 9.3,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.21,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 4.69,
+        "mem_used_mb": 10.0,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.6,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.1,
+        "mem_used_mb": 159.9,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.82,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 88.11,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.94,
+        "pids": 2
+      }
+    },
+    "postgres": null,
+    "redis": null
+  },
+  {
+    "elapsed_s": 24.47,
+    "host": {
+      "host_cpu_pct": 32.55,
+      "mem_available_mb": 9968.9,
+      "mem_used_mb": 5817.0,
+      "swap_used_pct": 1.03,
+      "load_1m": 4.24
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 12.35,
+        "mem_used_mb": 587.8,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.93,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 148.67,
+        "mem_used_mb": 266.2,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.55,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 35.35,
+        "mem_used_mb": 71.46,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.1,
+        "pids": 15
+      },
+      "redis": {
+        "cpu_pct": 4.76,
+        "mem_used_mb": 9.24,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.2,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 4.13,
+        "mem_used_mb": 10.12,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.64,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.09,
+        "mem_used_mb": 159.9,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.82,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 88.11,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.94,
+        "pids": 2
+      }
+    },
+    "postgres": {
+      "total_conns": 15,
+      "active_conns": 3,
+      "query_latency_ms": 55.97,
+      "ok": true
+    },
+    "redis": {
+      "connected_clients": 32,
+      "used_memory": 2133104,
+      "instantaneous_ops_per_sec": 768,
+      "keyspace_hits": 5693,
+      "keyspace_misses": 10641
+    }
+  },
+  {
+    "elapsed_s": 28.61,
+    "host": {
+      "host_cpu_pct": 33.14,
+      "mem_available_mb": 9955.5,
+      "mem_used_mb": 5830.4,
+      "swap_used_pct": 1.03,
+      "load_1m": 4.06
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 9.88,
+        "mem_used_mb": 589.4,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.96,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 155.37,
+        "mem_used_mb": 206.4,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 8.96,
+        "pids": 8
+      },
+      "postgres": {
+        "cpu_pct": 29.82,
+        "mem_used_mb": 65.58,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 2.85,
+        "pids": 11
+      },
+      "redis": {
+        "cpu_pct": 1.87,
+        "mem_used_mb": 9.53,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.24,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 3.64,
+        "mem_used_mb": 10.86,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.83,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.02,
+        "mem_used_mb": 159.9,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.82,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 88.11,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.94,
+        "pids": 2
+      }
+    },
+    "postgres": null,
+    "redis": null
+  },
+  {
+    "elapsed_s": 32.64,
+    "host": {
+      "host_cpu_pct": 26.97,
+      "mem_available_mb": 10045.0,
+      "mem_used_mb": 5740.9,
+      "swap_used_pct": 1.03,
+      "load_1m": 4.22
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 11.31,
+        "mem_used_mb": 588.9,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 10.95,
+        "pids": 24
+      },
+      "blog": {
+        "cpu_pct": 149.35,
+        "mem_used_mb": 264.6,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.49,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 40.54,
+        "mem_used_mb": 75.58,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.28,
+        "pids": 15
+      },
+      "redis": {
+        "cpu_pct": 2.4,
+        "mem_used_mb": 9.32,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.21,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 4.59,
+        "mem_used_mb": 10.75,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 2.8,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.02,
+        "mem_used_mb": 159.9,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.82,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 88.11,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.94,
+        "pids": 2
+      }
+    },
+    "postgres": {
+      "total_conns": 15,
+      "active_conns": 2,
+      "query_latency_ms": 53.9,
+      "ok": true
+    },
+    "redis": {
+      "connected_clients": 32,
+      "used_memory": 2163824,
+      "instantaneous_ops_per_sec": 715,
+      "keyspace_hits": 7208,
+      "keyspace_misses": 13467
+    }
+  },
+  {
+    "elapsed_s": 36.78,
+    "host": {
+      "host_cpu_pct": 33.63,
+      "mem_available_mb": 9955.7,
+      "mem_used_mb": 5830.2,
+      "swap_used_pct": 1.03,
+      "load_1m": 4.52
+    },
+    "containers": {
+      "medusa": {
+        "cpu_pct": 10.08,
+        "mem_used_mb": 604.2,
+        "mem_limit_mb": 5376.0,
+        "mem_pct": 11.24,
+        "pids": 35
+      },
+      "blog": {
+        "cpu_pct": 125.35,
+        "mem_used_mb": 264.0,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 11.46,
+        "pids": 13
+      },
+      "postgres": {
+        "cpu_pct": 11.05,
+        "mem_used_mb": 74.8,
+        "mem_limit_mb": 2304.0,
+        "mem_pct": 3.25,
+        "pids": 15
+      },
+      "redis": {
+        "cpu_pct": 0.87,
+        "mem_used_mb": 8.78,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 1.14,
+        "pids": 6
+      },
+      "nginx": {
+        "cpu_pct": 0.78,
+        "mem_used_mb": 5.59,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 1.46,
+        "pids": 2
+      },
+      "blog-celery-worker": {
+        "cpu_pct": 0.04,
+        "mem_used_mb": 159.9,
+        "mem_limit_mb": 768.0,
+        "mem_pct": 20.82,
+        "pids": 4
+      },
+      "blog-celery-beat": {
+        "cpu_pct": 0.0,
+        "mem_used_mb": 88.11,
+        "mem_limit_mb": 384.0,
+        "mem_pct": 22.94,
+        "pids": 2
+      }
+    },
+    "postgres": null,
+    "redis": null
+  }
+]

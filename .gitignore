@@ -45,3 +45,6 @@ tmp/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Large raw k6 timeseries CSVs (kept locally, excluded from git push)
+stress-test-results/**/k6_timeseries.csv

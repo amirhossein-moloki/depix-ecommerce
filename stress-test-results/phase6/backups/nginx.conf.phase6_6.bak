@@ -1,0 +1,296 @@
+worker_processes auto;
+
+events {
+    worker_connections 2048;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+
+    sendfile            on;
+    keepalive_timeout   65;
+    keepalive_requests  1000;
+    client_max_body_size 100M;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout    30s;
+    proxy_read_timeout    30s;
+
+    # Distributed IP rate limiting zones for OTP and admin login endpoints
+    limit_req_zone $binary_remote_addr zone=otp_send_limit:10m rate=5r/m;
+    limit_req_zone $binary_remote_addr zone=otp_verify_limit:10m rate=10r/m;
+    limit_req_zone $binary_remote_addr zone=admin_login_limit:10m rate=10r/m;
+    limit_req_status 429;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      '';
+    }
+
+    # Upstream definition for Medusa Backend
+    upstream medusa_backend {
+        server medusa:9000;
+        keepalive 32;
+    }
+
+    # Upstream definition for Blog Backend (Daphne ASGI)
+    upstream blog_backend {
+        server blog:8000;
+        keepalive 32;
+    }
+
+    server {
+        listen 80;
+        server_tokens off;
+        server_name localhost;
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+        # Healthcheck endpoint
+        location = /health {
+            default_type text/plain;
+            return 200 'OK';
+        }
+
+        # Blog static and media assets served directly from shared volumes
+        location /blog/static/ {
+            alias /var/www/blog/staticfiles/;
+            expires 30d;
+            add_header Cache-Control "public, immutable";
+        }
+
+        location /blog/media/ {
+            alias /var/www/blog/media/;
+            expires 7d;
+            add_header Cache-Control "public";
+        }
+
+        # Normalize /blog to /blog/
+        location = /blog {
+            return 301 /blog/;
+        }
+
+        # Blog Backend (strips /blog/ prefix; Django uses FORCE_SCRIPT_NAME=/blog)
+        location /blog/ {
+            proxy_pass http://blog_backend/;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Host $host;
+            proxy_set_header X-Forwarded-Port $server_port;
+            proxy_redirect off;
+        }
+
+        # Rate-limited OTP & Admin Auth endpoints (case-insensitive, optional trailing slash)
+        location ~* ^/api/medusa/auth/phone/send-otp/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_send_limit burst=3 nodelay;
+            rewrite ^/api/medusa(.*)$ $1 break;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/api/medusa/store/auth/otp/send/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_send_limit burst=3 nodelay;
+            rewrite ^/api/medusa(.*)$ $1 break;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/api/medusa/auth/phone/verify/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_verify_limit burst=5 nodelay;
+            rewrite ^/api/medusa(.*)$ $1 break;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/api/medusa/store/auth/otp/verify/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_verify_limit burst=5 nodelay;
+            rewrite ^/api/medusa(.*)$ $1 break;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/api/medusa/admin/auth/login/?$ {
+            client_max_body_size 1m;
+            limit_req zone=admin_login_limit burst=5 nodelay;
+            rewrite ^/api/medusa(.*)$ $1 break;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/api/medusa/auth/user/emailpass/?$ {
+            client_max_body_size 1m;
+            limit_req zone=admin_login_limit burst=5 nodelay;
+            rewrite ^/api/medusa(.*)$ $1 break;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/auth/phone/send-otp/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_send_limit burst=3 nodelay;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/store/auth/otp/send/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_send_limit burst=3 nodelay;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/auth/phone/verify/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_verify_limit burst=5 nodelay;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/store/auth/otp/verify/?$ {
+            client_max_body_size 1m;
+            limit_req zone=otp_verify_limit burst=5 nodelay;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/admin/auth/login/?$ {
+            client_max_body_size 1m;
+            limit_req zone=admin_login_limit burst=5 nodelay;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~* ^/auth/user/emailpass/?$ {
+            client_max_body_size 1m;
+            limit_req zone=admin_login_limit burst=5 nodelay;
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # Medusa E-commerce Backend API & Admin routes
+        location /api/medusa/ {
+            proxy_pass http://medusa_backend/;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # Default fallback route -> Medusa Backend
+        location / {
+            proxy_pass http://medusa_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_cache_bypass $http_upgrade;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+}

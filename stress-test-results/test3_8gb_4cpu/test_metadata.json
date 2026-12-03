@@ -1,0 +1,114 @@
+{
+  "config": {
+    "id": "test3_8gb_4cpu",
+    "label": "Test 3 (8 GB RAM / 4 CPU)",
+    "ram_mb": 8192,
+    "cpus": 4.0
+  },
+  "status": "completed",
+  "k6_exit_code": 0,
+  "startup_s": 6.3,
+  "pre_inspect": {
+    "medusa": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "blog": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "postgres": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "redis": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "nginx": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "blog-celery-worker": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "blog-celery-beat": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    }
+  },
+  "post_inspect": {
+    "medusa": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "blog": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "postgres": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "redis": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "nginx": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "blog-celery-worker": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    },
+    "blog-celery-beat": {
+      "status": "running",
+      "running": true,
+      "oom_killed": false,
+      "exit_code": 0,
+      "restart_count": 0
+    }
+  },
+  "host_aborted": false
+}

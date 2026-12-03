@@ -1,0 +1,23 @@
+{
+  "vus_actual": 300,
+  "total_reqs": 10110,
+  "ok_reqs": 10092,
+  "failed_reqs": 18,
+  "err_timeout": 0,
+  "err_4xx": 0,
+  "err_5xx": 18,
+  "rps": 276.32,
+  "err_pct": 0.178,
+  "avg_ms": 933.92,
+  "p95_ms": 2290.49,
+  "p99_ms": 2856.94,
+  "restarts": 0,
+  "oom_kills": 0,
+  "stable": false,
+  "violations": [
+    "p95=2290.5ms >= 2000ms"
+  ],
+  "stage": "stage_300vus_repeat",
+  "vus_target": 300,
+  "is_repeat": true
+}

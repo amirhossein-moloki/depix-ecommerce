@@ -1,0 +1,42 @@
+services:
+  medusa:
+    container_name: depix-stress-medusa
+    mem_limit: 1792m
+    cpus: 0.7
+  blog:
+    container_name: depix-stress-blog
+    mem_limit: 768m
+    cpus: 0.5
+    environment:
+      DEBUG: "False"
+      GUNICORN_WORKERS: "4"
+      GUNICORN_THREADS: "2"
+  postgres:
+    container_name: depix-stress-postgres
+    mem_limit: 768m
+    cpus: 0.35
+  redis:
+    container_name: depix-stress-redis
+    mem_limit: 256m
+    cpus: 0.1
+  nginx:
+    container_name: depix-stress-nginx
+    mem_limit: 128m
+    cpus: 0.1
+  blog-celery-worker:
+    container_name: depix-stress-blog-celery-worker
+    mem_limit: 256m
+    cpus: 0.15
+  blog-celery-beat:
+    container_name: depix-stress-blog-celery-beat
+    mem_limit: 128m
+    cpus: 0.1
+  db-init:
+    container_name: depix-stress-db-init
+    mem_limit: 128m
+    cpus: 0.25
+
+networks:
+  depix_network:
+    name: depix-stress-network
+    driver: bridge

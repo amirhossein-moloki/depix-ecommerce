@@ -1,0 +1,102 @@
+{
+  "config": {
+    "id": "config2_12gb_6cpu",
+    "label": "12 GB RAM / 6 CPU",
+    "ram_mb": 12288,
+    "cpus": 6.0
+  },
+  "status": "completed",
+  "startup_s": 6.3,
+  "max_stable_vus": 200,
+  "first_unstable_vus": 300,
+  "stages": [
+    {
+      "vus_actual": 200,
+      "total_reqs": 11436,
+      "ok_reqs": 11410,
+      "failed_reqs": 26,
+      "err_timeout": 0,
+      "err_4xx": 0,
+      "err_5xx": 26,
+      "rps": 316.67,
+      "err_pct": 0.227,
+      "avg_ms": 525.65,
+      "p95_ms": 1901.02,
+      "p99_ms": 3527.59,
+      "restarts": 0,
+      "oom_kills": 0,
+      "stable": true,
+      "violations": [],
+      "stage": "stage_200vus",
+      "vus_target": 200,
+      "is_repeat": false
+    },
+    {
+      "vus_actual": 300,
+      "total_reqs": 12588,
+      "ok_reqs": 12557,
+      "failed_reqs": 31,
+      "err_timeout": 0,
+      "err_4xx": 0,
+      "err_5xx": 31,
+      "rps": 346.53,
+      "err_pct": 0.246,
+      "avg_ms": 737.12,
+      "p95_ms": 2220.54,
+      "p99_ms": 2803.66,
+      "restarts": 0,
+      "oom_kills": 0,
+      "stable": false,
+      "violations": [
+        "p95=2220.5ms >= 2000ms"
+      ],
+      "stage": "stage_300vus",
+      "vus_target": 300,
+      "is_repeat": false
+    },
+    {
+      "vus_actual": 200,
+      "total_reqs": 10091,
+      "ok_reqs": 10065,
+      "failed_reqs": 26,
+      "err_timeout": 0,
+      "err_4xx": 0,
+      "err_5xx": 26,
+      "rps": 281.86,
+      "err_pct": 0.258,
+      "avg_ms": 600.19,
+      "p95_ms": 1486.26,
+      "p99_ms": 1719.54,
+      "restarts": 0,
+      "oom_kills": 0,
+      "stable": true,
+      "violations": [],
+      "stage": "stage_200vus_repeat",
+      "vus_target": 200,
+      "is_repeat": true
+    },
+    {
+      "vus_actual": 300,
+      "total_reqs": 10110,
+      "ok_reqs": 10092,
+      "failed_reqs": 18,
+      "err_timeout": 0,
+      "err_4xx": 0,
+      "err_5xx": 18,
+      "rps": 276.32,
+      "err_pct": 0.178,
+      "avg_ms": 933.92,
+      "p95_ms": 2290.49,
+      "p99_ms": 2856.94,
+      "restarts": 0,
+      "oom_kills": 0,
+      "stable": false,
+      "violations": [
+        "p95=2290.5ms >= 2000ms"
+      ],
+      "stage": "stage_300vus_repeat",
+      "vus_target": 300,
+      "is_repeat": true
+    }
+  ]
+}

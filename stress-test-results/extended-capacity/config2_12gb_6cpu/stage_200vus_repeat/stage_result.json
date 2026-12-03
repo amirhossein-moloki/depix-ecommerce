@@ -1,0 +1,21 @@
+{
+  "vus_actual": 200,
+  "total_reqs": 10091,
+  "ok_reqs": 10065,
+  "failed_reqs": 26,
+  "err_timeout": 0,
+  "err_4xx": 0,
+  "err_5xx": 26,
+  "rps": 281.86,
+  "err_pct": 0.258,
+  "avg_ms": 600.19,
+  "p95_ms": 1486.26,
+  "p99_ms": 1719.54,
+  "restarts": 0,
+  "oom_kills": 0,
+  "stable": true,
+  "violations": [],
+  "stage": "stage_200vus_repeat",
+  "vus_target": 200,
+  "is_repeat": true
+}
